@@ -95,3 +95,11 @@ em{font-style:normal;font-size:11px;font-weight:800;border:1px solid var(--line)
 .vu.clip-warn b{background:var(--rec)}
 .sync{margin-top:12px;max-width:420px}.sync summary{cursor:pointer;color:var(--muted);margin-bottom:8px}
 @media (pointer:coarse){input:not([type=range]):not([type=checkbox]){font-size:16px}}
+.autotune{margin:12px 0 16px;max-width:640px}
+.segment{display:grid;grid-template-columns:1fr 1fr;border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-bottom:10px}
+.segment button{background:var(--bg);border:0;padding:10px;font-weight:700}
+.segment button.on{background:var(--accent);color:#1b1204}
+.selects{margin:10px 0}.selects label{display:grid;gap:4px;flex:1 1 130px;min-width:0;color:var(--muted)}.selects select{width:100%;min-width:0}
+select{font-size:16px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px}
+.curve{display:block;width:100%;height:150px;background:var(--bg);border-radius:8px;margin-top:8px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--accent);margin:0 4px 0 8px}.dot.grey{background:#c3c8d8}

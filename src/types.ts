@@ -1,6 +1,10 @@
+import type { PitchSettings } from './dsp/scales';
+
 export interface Effects {
   enabled: boolean;
   eq: { lowCut: number; low: number; mid: number; high: number };
+  /** correction de justesse ; absente des projets créés avant la version 0.2 */
+  pitch?: PitchSettings;
   compression: number; // 0..1
   delay: { mix: number; time: number; feedback: number };
   reverb: { mix: number; decay: number };

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CHAIN_DELAY } from '../audio/effects';
-import { engine } from '../audio/engine';
+import { engine, tuningSignature } from '../audio/engine';
+import { stopMonitor } from '../audio/monitor';
 import { micErrorMessage, startRecording, type CaptureMode, type Recording } from '../audio/recorder';
 import { saveMix } from '../platform';
 import { repository } from '../storage';
@@ -21,6 +22,10 @@ export function useStudio() {
   const [latencyMs, setLatency] = useState(() => {
     try { return Number(localStorage.getItem('ps-latency')) || 0; } catch { return 0; }
   });
+  /** avancement du calcul de la correction de justesse, null au repos */
+  const [tuning, setTuning] = useState<number | null>(null);
+  /** redessine l'écran quand un nouveau calcul est disponible */
+  const [, setTunedVersion] = useState(0);
   const ref = useRef<Project | null>(null);
   /** vrai du clic sur « Enregistrer » jusqu'à la fin de la sauvegarde de la prise */
   const taking = useRef(false);
@@ -77,6 +82,29 @@ export function useStudio() {
       window.removeEventListener('pagehide', leave);
     };
   }, [persist]);
+
+  // Recalcule la voix corrigée après un réglage, puis reprend la lecture avec elle.
+  const signature = project ? tuningSignature(project) : '';
+  const played = useRef('');
+  useEffect(() => {
+    const id = ref.current?.id;
+    const timeout = window.setTimeout(async () => {
+      const p = ref.current;
+      if (!p || taking.current) return;
+      try {
+        await engine.prepare(p, setTuning);
+        setTunedVersion((v) => v + 1);
+        if (ref.current?.id === id && tuningSignature(ref.current!) === signature) {
+          if (played.current !== signature && engine.state === 'playing') await engine.seek(engine.position(), ref.current!);
+          played.current = signature;
+        }
+      } catch {
+        setMessage('La correction de justesse a échoué sur cet appareil.');
+      }
+      setTuning(null);
+    }, 350);
+    return () => window.clearTimeout(timeout);
+  }, [signature]);
 
   const openProject = useCallback(async (id: string): Promise<boolean> => {
     if (taking.current) return false;
@@ -200,6 +228,7 @@ export function useStudio() {
     const p = ref.current;
     if (!p || taking.current) return;
     taking.current = true;
+    stopMonitor();
     setMessage('');
     setRecordState('starting');
     if (engine.state === 'playing') engine.pause();
@@ -208,6 +237,7 @@ export function useStudio() {
     try {
       const ctx = engine.context();
       void ctx.resume(); // dans le geste de l'utilisateur (nécessaire sur iOS)
+      await engine.prepare(ref.current!); // avant le micro : pas d'attente pendant la prise
       rec = await startRecording(ctx);
       const when = await engine.play(ref.current!);
       const tracks = ref.current!.tracks;
@@ -273,7 +303,7 @@ export function useStudio() {
     project, recents, selectedId, setSelected, recordState, message, setMessage, busy, saved,
     update, updateTrack, openProject, createProject, deleteProject, importFiles, record, stop,
     playPause, seek, restart, addTrack, removeTrack, exportMix, refreshRecents,
-    captureMode, latencyMs, changeLatency,
+    captureMode, latencyMs, changeLatency, tuning,
   };
 }
 

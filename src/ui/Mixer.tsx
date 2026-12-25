@@ -1,6 +1,7 @@
 import { PRESETS } from '../audio/presets';
 import type { Studio } from '../state/useStudio';
 import type { Effects } from '../types';
+import { AutoTune } from './AutoTune';
 import { Slider } from './common';
 
 export function TrackPicker({ studio }: { studio: Studio }) {
@@ -22,13 +23,14 @@ export function Mixer({ studio }: { studio: Studio }) {
   if (!track) return <div className="page"><p className="empty">Ajoutez une piste dans le studio pour la mixer.</p></div>;
   const fx = track.effects;
   const set = (change: Partial<Effects>) => studio.updateTrack(track.id, (t) => ({ ...t, effects: { ...t.effects, ...change } }));
-  const active = PRESETS.find((x) => JSON.stringify({ ...x.effects, enabled: fx.enabled }) === JSON.stringify(fx))?.id;
+  const active = PRESETS.find((x) => JSON.stringify({ ...x.effects, enabled: fx.enabled }) === JSON.stringify({ ...fx, pitch: undefined }))?.id;
 
   return (
     <div className="page wide">
       <h2>Mixage</h2>
       <TrackPicker studio={studio} />
       <label className="check"><input type="checkbox" checked={fx.enabled} onChange={(e) => set({ enabled: e.target.checked })} /> Effets activés (décochez pour comparer)</label>
+      <AutoTune studio={studio} track={track} />
       <h3>Presets vocaux</h3>
       <div className="presets">
         {PRESETS.map((x) => (
@@ -68,10 +70,6 @@ export function Mixer({ studio }: { studio: Studio }) {
               <button key={label} className="btn small" onClick={() => set({ delay: { ...fx.delay, time: Math.min(1.5, (60 / p.bpm) * k) } })}>Caler {label}</button>
             ))}
           </div>
-        </section>
-        <section className="card soon">
-          <h3>Correction de justesse <em>À venir</em></h3>
-          <p>Pas encore disponible : elle ne modifie rien pour le moment. Elle demande un traitement de hauteur dédié (AudioWorklet), prévu dans une prochaine étape.</p>
         </section>
       </div>
     </div>

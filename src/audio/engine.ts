@@ -4,6 +4,7 @@ import type { PitchSettings } from '../dsp/scales';
 import type { Clip, Project, Track } from '../types';
 import { continues } from '../edit/clips';
 import { projectEnd } from '../types';
+import { defaultLimiter, Limiter } from '../dsp/limiter';
 import { Metronome } from './metronome';
 import { ensurePlaybackSession } from './session';
 import { createChain, isAudible, tailSeconds, type Chain } from './effects';
@@ -60,6 +61,9 @@ export class AudioEngine {
   /** métronome pendant la lecture et la prise (réglage de l'appareil, pas du projet) */
   click = false;
   private countInUntil = 0;
+  private limiter: AudioWorkletNode | null = null;
+  private limiterModule: Promise<boolean> | null = null;
+  private limiterWanted = false;
   /** atténuation (dB) appliquée au dernier export pour éviter la saturation */
   lastExportReduction = 0;
 
@@ -69,7 +73,8 @@ export class AudioEngine {
       this.master = this.ctx.createGain();
       this.meter = this.ctx.createAnalyser();
       this.meter.fftSize = 1024;
-      this.master.connect(this.meter).connect(this.ctx.destination);
+      this.master.connect(this.meter);
+      this.meter.connect(this.ctx.destination);
     }
     return this.ctx;
   }
@@ -77,6 +82,50 @@ export class AudioEngine {
   output(): AudioNode {
     this.context();
     return this.master!;
+  }
+
+  /** retard ajouté par le limiteur à l'écoute (s) */
+  limiterDelay(): number {
+    return this.limiter && this.ctx ? new Limiter(this.ctx.sampleRate, defaultLimiter()).latency / this.ctx.sampleRate : 0;
+  }
+
+  /** Insère ou retire le limiteur entre le volume général et la sortie. */
+  async routeLimiter(project: Project): Promise<void> {
+    const ctx = this.context();
+    const settings = project.limiter;
+    this.limiterWanted = !!settings?.on;
+    if (this.limiterWanted && !this.limiter) {
+      this.limiterModule ??= ctx.audioWorklet
+        ? ctx.audioWorklet.addModule(new URL('limiter-worklet.js', document.baseURI).href).then(() => true, () => false)
+        : Promise.resolve(false);
+      if (!(await this.limiterModule)) { this.limiterModule = null; return; }
+      if (!this.limiterWanted || this.limiter) return;
+      this.limiter = new AudioWorkletNode(ctx, 'ps-limiter', { channelCount: 2, channelCountMode: 'explicit', outputChannelCount: [2] });
+      this.master!.disconnect();
+      this.master!.connect(this.limiter).connect(this.meter!);
+    } else if (!this.limiterWanted && this.limiter) {
+      this.master!.disconnect();
+      this.limiter.port.postMessage('stop');
+      this.limiter.disconnect();
+      this.limiter = null;
+      this.master!.connect(this.meter!);
+    }
+    if (settings) this.limiter?.port.postMessage({ ...settings });
+  }
+
+  /** Niveaux crête (0..) après le fader, par piste, pendant la lecture. */
+  trackLevels(): Map<string, number> {
+    const levels = new Map<string, number>();
+    if (this.state !== 'playing') return levels;
+    const data = new Float32Array(1024);
+    for (const [id, chain] of this.chains) {
+      if (!chain.meter) continue;
+      chain.meter.getFloatTimeDomainData(data);
+      let peak = 0;
+      for (const v of data) peak = Math.max(peak, Math.abs(v));
+      levels.set(id, peak);
+    }
+    return levels;
   }
 
   pitchPoints(assetId: string, settings: PitchSettings): PitchPoint[] | null {
@@ -163,6 +212,7 @@ export class AudioEngine {
     ensurePlaybackSession();
     await ctx.resume();
     await this.prepare(project);
+    await this.routeLimiter(project);
     if (generation !== this.generation) return ctx.currentTime;
     this.teardown();
     this.master!.gain.value = project.masterVolume;
@@ -197,6 +247,7 @@ export class AudioEngine {
   sync(project: Project): void {
     if (!this.master || !this.ctx) return;
     this.master.gain.setTargetAtTime(project.masterVolume, this.ctx.currentTime, 0.02);
+    void this.routeLimiter(project);
     for (const track of project.tracks) {
       this.chains.get(track.id)?.update(track, isAudible(track, project.tracks));
     }
@@ -256,7 +307,17 @@ export class AudioEngine {
         source.start(clip.start, clip.trim, clip.duration);
       }
     }
-    const mix = await offline.startRendering();
+    let mix = await offline.startRendering();
+    if (project.limiter?.on) {
+      // même algorithme qu'à l'écoute, sans son retard
+      const limiter = new Limiter(rate, project.limiter);
+      const inputs = [0, 1].map((c) => { const data = new Float32Array(mix.length + limiter.latency); data.set(mix.getChannelData(c)); return data; });
+      const outputs = inputs.map((d) => new Float32Array(d.length));
+      limiter.process(inputs, outputs);
+      const limited = this.context().createBuffer(2, mix.length, rate);
+      outputs.forEach((d, c) => limited.getChannelData(c).set(d.subarray(limiter.latency)));
+      mix = limited;
+    }
     let peak = 0;
     const channels = [mix.getChannelData(0), mix.getChannelData(1)];
     for (const data of channels) for (const v of data) peak = Math.max(peak, Math.abs(v));

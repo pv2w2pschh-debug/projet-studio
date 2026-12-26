@@ -5,6 +5,8 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 // Correcteur pour l'écoute en direct (AudioWorklet), aussi servi par `vite` depuis public/.
 await build({ entryPoints: ['src/dsp/worklet.ts'], bundle: true, format: 'iife', charset: 'utf8', outfile: 'public/pitch-worklet.js' });
 
+await build({ entryPoints: ['src/dsp/limiter-worklet.ts'], bundle: true, format: 'iife', charset: 'utf8', outfile: 'public/limiter-worklet.js' });
+
 const out = await build({
   entryPoints: ['src/main.tsx'], bundle: true, minify: true, write: false, outdir: 'dist',
   jsx: 'automatic', format: 'iife', charset: 'utf8',
@@ -25,7 +27,7 @@ writeFileSync('dist/page.html', `<!DOCTYPE html>
 // dist/ : page autonome ; site/ : dossier publié par Netlify.
 mkdirSync('site', { recursive: true });
 writeFileSync('site/index.html', readFileSync('dist/page.html'));
-for (const name of ['capture-worklet.js', 'pitch-worklet.js']) {
+for (const name of ['capture-worklet.js', 'pitch-worklet.js', 'limiter-worklet.js']) {
   copyFileSync(`public/${name}`, `dist/${name}`);
   copyFileSync(`public/${name}`, `site/${name}`);
 }

@@ -3,6 +3,8 @@ import type { Effects, Track } from '../types';
 /** Chaîne d'effets d'une piste. Fonctionne en temps réel et hors ligne (export). */
 export interface Chain {
   input: AudioNode;
+  /** niveau après le fader (écoute en direct seulement) */
+  meter: AnalyserNode | null;
   update(track: Track, audible: boolean): void;
   dispose(): void;
 }
@@ -37,7 +39,18 @@ export function createChain(ctx: BaseAudioContext, destination: AudioNode): Chai
   const high = ctx.createBiquadFilter();
   high.type = 'highshelf';
   high.frequency.value = 6000;
+  const band = (frequency: number, q: number, type: BiquadFilterType = 'peaking') => {
+    const node = ctx.createBiquadFilter();
+    node.type = type;
+    node.frequency.value = frequency;
+    node.Q.value = q;
+    return node;
+  };
+  const lowMid = band(400, 1);
+  const highMid = band(3500, 1);
+  const air = band(12000, 0.7, 'highshelf');
   const comp = ctx.createDynamicsCompressor();
+  const makeup = ctx.createGain();
 
   const bus = ctx.createGain();
   const delay = ctx.createDelay(2);
@@ -48,7 +61,7 @@ export function createChain(ctx: BaseAudioContext, destination: AudioNode): Chai
   const fader = ctx.createGain();
   const pan = ctx.createStereoPanner();
 
-  input.connect(lowCut).connect(low).connect(mid).connect(high).connect(comp).connect(bus);
+  input.connect(lowCut).connect(low).connect(lowMid).connect(mid).connect(highMid).connect(high).connect(air).connect(comp).connect(makeup).connect(bus);
   bus.connect(fader);
   bus.connect(delay);
   delay.connect(feedback).connect(delay);
@@ -56,6 +69,12 @@ export function createChain(ctx: BaseAudioContext, destination: AudioNode): Chai
   bus.connect(convolver);
   convolver.connect(reverbMix).connect(fader);
   fader.connect(pan).connect(destination);
+  let meter: AnalyserNode | null = null;
+  if (typeof AudioContext !== 'undefined' && ctx instanceof AudioContext) {
+    meter = ctx.createAnalyser();
+    meter.fftSize = 1024;
+    pan.connect(meter);
+  }
 
   let decay = 0;
   let first = true;
@@ -66,6 +85,7 @@ export function createChain(ctx: BaseAudioContext, destination: AudioNode): Chai
 
   return {
     input,
+    meter,
     update(track, audible) {
       const fx: Effects = track.effects;
       const on = fx.enabled;
@@ -73,12 +93,16 @@ export function createChain(ctx: BaseAudioContext, destination: AudioNode): Chai
       set(low.gain, on ? fx.eq.low : 0);
       set(mid.gain, on ? fx.eq.mid : 0);
       set(high.gain, on ? fx.eq.high : 0);
+      set(lowMid.gain, on ? fx.eq.lowMid ?? 0 : 0);
+      set(highMid.gain, on ? fx.eq.highMid ?? 0 : 0);
+      set(air.gain, on ? fx.eq.air ?? 0 : 0);
+      set(makeup.gain, on && fx.comp ? Math.pow(10, fx.comp.gain / 20) : 1);
       const amount = on ? fx.compression : 0;
       set(comp.threshold, -36 * amount);
       set(comp.ratio, 1 + 7 * amount);
       set(comp.knee, 8);
-      set(comp.attack, 0.008);
-      set(comp.release, 0.2);
+      set(comp.attack, fx.comp?.attack ?? 0.008);
+      set(comp.release, fx.comp?.release ?? 0.2);
       set(delay.delayTime, fx.delay.time);
       set(feedback.gain, Math.min(0.85, fx.delay.feedback));
       set(delayMix.gain, on ? fx.delay.mix : 0);

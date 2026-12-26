@@ -218,3 +218,14 @@ select{width:100%;min-width:0;height:44px;font-size:16px;background:#0d0d12;colo
 .round.on{background:var(--tint);color:var(--accent);box-shadow:inset 0 0 0 1px #8b5cf6}
 .seg3,.seg4{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}.seg3 .btn,.seg4 .btn{padding:0 6px;font-size:13px}
 .seg4{grid-template-columns:1fr 1fr 2fr}.label{font-size:13px}
+
+/* Mixage avancé */
+.fader-row{display:flex;gap:2px;align-items:stretch;justify-content:center}
+.strip .fader{width:36px}
+.meter{width:6px;border-radius:3px;background:#262631;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden}
+.meter>span{display:block;width:100%;height:0}
+.meter.clip-warn{box-shadow:0 0 0 1px var(--rec)}.meter.clip-warn>span{background:var(--rec)!important}
+.knobs.four{display:grid;grid-template-columns:repeat(4,1fr);row-gap:12px;justify-items:center}.knobs.four .knob{width:100%}
+.knobs{flex-wrap:wrap}.knobs .knob{flex-basis:70px}
+.tabs{overflow-x:auto}.tabs button{padding:0 8px}
+.check.center{justify-content:center}.module .note{text-align:center}

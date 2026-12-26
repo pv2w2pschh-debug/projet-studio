@@ -1,8 +1,12 @@
+import type { LimiterSettings } from './dsp/limiter';
 import type { PitchSettings } from './dsp/scales';
 
 export interface Effects {
   enabled: boolean;
-  eq: { lowCut: number; low: number; mid: number; high: number };
+  /** lowMid, highMid et air : bandes ajoutées en 0.5 (0 dB si absentes) */
+  eq: { lowCut: number; low: number; mid: number; high: number; lowMid?: number; highMid?: number; air?: number };
+  /** réglages fins du compresseur (0.5) : secondes, secondes, dB */
+  comp?: { attack: number; release: number; gain: number };
   /** correction de justesse ; absente des projets créés avant la version 0.2 */
   pitch?: PitchSettings;
   compression: number; // 0..1
@@ -41,6 +45,7 @@ export interface Project {
   createdAt: number;
   updatedAt: number;
   masterVolume: number;
+  limiter?: LimiterSettings;
   tracks: Track[];
   /** tous les audios du projet, y compris ceux qu'un « annuler » peut encore faire revenir */
   assets?: string[];

@@ -278,7 +278,7 @@ export function useStudio() {
     engine.stop();
     try {
       const { buffer, blob } = await current.rec.stop();
-      const offset = current.when - current.rec.startedAt + output + current.rec.inputLatency + CHAIN_DELAY + latencyMs / 1000;
+      const offset = current.when - current.rec.startedAt + output + current.rec.inputLatency + CHAIN_DELAY + engine.limiterDelay() + latencyMs / 1000;
       await addAudio(blob, buffer, `Prise ${(ref.current?.tracks.length ?? 0) + 1}`, {
         // offset < 0 : la capture a commencé après la lecture, on décale le bloc.
         start: current.from + Math.max(0, -offset), trim: Math.max(0, offset), trackId: current.trackId,

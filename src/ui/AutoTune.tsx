@@ -35,15 +35,15 @@ function Curve({ points }: { points: PitchPoint[] }) {
     high = Math.ceil(high) + 1;
     const end = points[points.length - 1].time || 1;
     const y = (m: number) => 150 - ((m - low) / (high - low)) * 150;
-    g.strokeStyle = '#2a3142';
-    g.fillStyle = '#939bb0';
+    g.strokeStyle = '#22222d';
+    g.fillStyle = '#9c99ac';
     g.font = '10px system-ui';
     const step = high - low > 14 ? 3 : 1;
     for (let n = low + 1; n < high; n += step) {
       g.beginPath(); g.moveTo(0, y(n)); g.lineTo(600, y(n)); g.stroke();
       g.fillText(noteName(n), 3, y(n) - 2);
     }
-    for (const [field, color] of [['input', '#c3c8d8'], ['output', '#ffb547']] as const) {
+    for (const [field, color] of [['input', '#8e8aa3'], ['output', '#a78bfa']] as const) {
       g.fillStyle = color;
       for (const p of points) g.fillRect((p.time / end) * 596, y(p[field]) - 1.5, 2.5, 3);
     }
@@ -51,7 +51,7 @@ function Curve({ points }: { points: PitchPoint[] }) {
   return <canvas ref={canvas} className="curve" role="img" aria-label="Hauteur chantée et hauteur corrigée" />;
 }
 
-export function AutoTune({ studio, track }: { studio: Studio; track: Track }) {
+export function AutoTune({ studio, track, onLive }: { studio: Studio; track: Track; onLive: (live: boolean) => void }) {
   const fx = track.effects;
   const pitch = fx.pitch ?? defaultPitch();
   const on = fx.enabled && pitch.on;
@@ -70,6 +70,8 @@ export function AutoTune({ studio, track }: { studio: Studio; track: Track }) {
   const hard = pitch.amount === 1 && pitch.speed === 0;
 
   useEffect(() => { updateMonitor(track); }, [track]);
+  useEffect(() => { onLive(live === 'on'); }, [live]);
+  useEffect(() => () => onLive(false), []);
   useEffect(() => {
     // le direct s'arrête en changeant de page ou de piste, ou si l'app passe en arrière-plan
     const end = () => { stopMonitor(); setLive('off'); setHeard(null); };
@@ -96,15 +98,15 @@ export function AutoTune({ studio, track }: { studio: Studio; track: Track }) {
 
   return (
     <section className="card autotune">
-      <h3>Correction de justesse (Auto-Tune)</h3>
+      <h3>Correction de justesse</h3>
       <p className="note">Pour une voix seule. Ne l’activez pas sur une instrumentale.</p>
       <div className="segment" role="group" aria-label="Écouter">
         <button className={on ? '' : 'on'} aria-pressed={!on} onClick={() => enable(false)}>Voix originale</button>
         <button className={on ? 'on' : ''} aria-pressed={on} onClick={() => enable(true)}>Voix corrigée</button>
       </div>
       <div className="row wrap">
-        <button className={`btn small ${natural ? 'primary' : ''}`} onClick={() => { set({ amount: 0.8, speed: 100 }); enable(true); }}>Naturel</button>
-        <button className={`btn small ${hard ? 'primary' : ''}`} onClick={() => { set({ amount: 1, speed: 0 }); enable(true); }}>Auto-Tune prononcé</button>
+        <button className={`btn choice ${natural ? 'on' : ''}`} onClick={() => { set({ amount: 0.8, speed: 100 }); enable(true); }}>Naturel</button>
+        <button className={`btn choice ${hard ? 'on' : ''}`} onClick={() => { set({ amount: 1, speed: 0 }); enable(true); }}>Auto-Tune prononcé</button>
       </div>
       <div className="row wrap selects">
         <label>Tonalité

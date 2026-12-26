@@ -1,20 +1,51 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 
-const PATHS: Record<string, string> = {
-  play: 'M8 5v14l11-7z', pause: 'M7 5h4v14H7zM13 5h4v14h-4z', stop: 'M6 6h12v12H6z',
-  record: 'M12 5a7 7 0 1 0 .01 0z', plus: 'M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z',
-  upload: 'M11 16V7.8L8.4 10.4 7 9l5-5 5 5-1.4 1.4L13 7.8V16zM5 18h14v2H5z',
-  download: 'M11 4h2v8.2l2.6-2.6L17 11l-5 5-5-5 1.4-1.4 2.6 2.6zM5 18h14v2H5z',
-  trash: 'M9 4h6l1 2h4v2H4V6h4zM6 9h12l-1 11H7z',
-  home: 'M12 4l9 8h-3v8h-4v-5h-4v5H6v-8H3z',
-  studio: 'M4 10h2v4H4zM8 6h2v12H8zM12 8h2v8h-2zM16 4h2v16h-2zM20 10h1v4h-1z',
-  mix: 'M6 4h2v8h2v3H8v5H6v-5H4v-3h2zM16 4h2v3h2v3h-2v10h-2V10h-2V7h2z',
-  spark: 'M12 3l2 6.5 6.5 2.5-6.5 2.5-2 6.5-2-6.5L3.500 12 10 9.500z',
+const SOLID: Record<string, string> = {
+  play: 'M8 5v14l11-7z', pause: 'M7 5h4v14H7zM13 5h4v14h-4z', stop: 'M7 7h10v10H7z',
+};
+const LINE: Record<string, string> = {
+  plus: 'M12 5v14M5 12h14', upload: 'M12 16V4M7 9l5-5 5 5M5 20h14', download: 'M12 4v12M7 11l5 5 5-5M5 20h14',
+  trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13', home: 'M4 11l8-7 8 7M6 10v10h4v-5h4v5h4V10',
+  studio: 'M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4', mix: 'M6 4v16M12 4v16M18 4v16M4 14h4M10 8h4M16 12h4',
+  spark: 'M12 3l2.200 6.800L21 12l-6.800 2.200L12 21l-2.200-6.800L3 12l6.800-2.200z',
+  back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', down: 'M5 9l7 7 7-7', close: 'M6 6l12 12M18 6L6 18',
 };
 
 export const Icon = ({ name, size = 20 }: { name: string; size?: number }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={PATHS[name]} /></svg>
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" fill={SOLID[name] ? 'currentColor' : 'none'}
+    stroke={SOLID[name] ? 'none' : 'currentColor'} strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d={SOLID[name] ?? LINE[name]} /></svg>
 );
+
+/** Potentiomètre : glisser vers le haut ou la droite pour augmenter ; flèches au clavier. */
+export function Knob(props: {
+  label: string; value: number; min: number; max: number; step: number;
+  format: (v: number) => string; onChange: (v: number) => void;
+}) {
+  const { label, value, min, max, step, format, onChange } = props;
+  const from = useRef<{ x: number; y: number; value: number } | null>(null);
+  const clamp = (v: number) => {
+    const snapped = min + Math.round((v - min) / step) * step;
+    return Number(Math.max(min, Math.min(max, snapped)).toFixed(3));
+  };
+  const change = (v: number) => { const next = clamp(v); if (next !== value) onChange(next); };
+  const end = () => { from.current = null; };
+  return (
+    <div className="knob" role="slider" tabIndex={0} aria-label={label} aria-valuemin={min} aria-valuemax={max} aria-valuenow={value} aria-valuetext={format(value)}
+      onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); from.current = { x: e.clientX, y: e.clientY, value }; }}
+      onPointerMove={(e) => { const f = from.current; if (f) change(f.value + ((f.y - e.clientY + e.clientX - f.x) / 180) * (max - min)); }}
+      onPointerUp={end} onPointerCancel={end}
+      onKeyDown={(e) => {
+        const dir = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -1 : 0;
+        if (!dir) return;
+        e.preventDefault();
+        change(value + dir * step);
+      }}>
+      <span className="dial" style={{ ['--turn' as string]: `${((value - min) / (max - min)) * 270}deg` }}><i /></span>
+      <b>{format(value)}</b>
+      <small>{label}</small>
+    </div>
+  );
+}
 
 export function Slider(props: {
   label: string; value: number; min: number; max: number; step: number;
@@ -52,11 +83,11 @@ export function Confirm(props: { title: string; children: ReactNode; onConfirm: 
   );
 }
 
-export function FileButton(props: { className?: string; children: ReactNode; multiple?: boolean; disabled?: boolean; onFiles: (f: File[]) => void }) {
+export function FileButton(props: { label?: string; className?: string; children: ReactNode; multiple?: boolean; disabled?: boolean; onFiles: (f: File[]) => void }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
-      <button type="button" disabled={props.disabled} className={props.className ?? 'btn'} onClick={() => input.current?.click()}>{props.children}</button>
+      <button type="button" aria-label={props.label} title={props.label} disabled={props.disabled} className={props.className ?? 'btn'} onClick={() => input.current?.click()}>{props.children}</button>
       <input ref={input} type="file" hidden multiple={props.multiple}
         accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac"
         onChange={(e) => {

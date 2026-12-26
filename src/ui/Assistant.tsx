@@ -54,11 +54,10 @@ export function Assistant({ studio }: { studio: Studio }) {
   const style = current?.bpm ? STYLES.find(([a, b]) => current.bpm! >= a && current.bpm! < b)?.[2] : null;
 
   return (
-    <div className="page">
-      <h2>Assistant</h2>
-      <p>Choisissez une piste. L’analyse se fait entièrement sur votre appareil.</p>
+    <div className="page assistant">
+      <div className="page-head"><div className="grow"><h1>Assistant</h1><span className="sub">L’analyse se fait entièrement sur votre appareil</span></div></div>
       <TrackPicker studio={studio} />
-      <button className="btn primary" disabled={!buffer || running} onClick={run}>{running ? 'Analyse…' : 'Analyser la piste'}</button>
+      <button className="btn primary block" disabled={!buffer || running} onClick={run}>{running ? 'Analyse…' : 'Analyser la piste'}</button>
       {!buffer && <p className="note">Cette piste ne contient pas encore d’audio.</p>}
       {current && silent && <p className="note">Cette piste est presque silencieuse : rien à analyser.</p>}
       {current && !silent && (

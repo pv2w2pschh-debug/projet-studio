@@ -64,7 +64,7 @@ export function App() {
   const view = studio.project ? page : 'accueil';
 
   return (
-    <div className="app">
+    <div className={`app view-${view}`}>
       <header>
         <button className="brand" onClick={() => go('accueil')}><span /> PROJECT STUDIO</button>
         <nav>
@@ -78,7 +78,7 @@ export function App() {
 
       <main>
         {view === 'accueil' && <Home studio={studio} go={go} />}
-        {view === 'studio' && <StudioPage studio={studio} position={now.position} />}
+        {view === 'studio' && <StudioPage studio={studio} position={now.position} go={go} />}
         {view === 'mixage' && <Mixer studio={studio} />}
         {view === 'assistant' && <Assistant studio={studio} />}
       </main>
@@ -92,20 +92,20 @@ export function App() {
 
       {studio.project && (
         <footer className="transport">
-          <button className="round" aria-label={now.playing ? 'Pause' : 'Lire'} disabled={studio.recordState !== 'idle'} onClick={() => void studio.playPause()}>
+          <button className="round" aria-label="Arrêter" disabled={studio.recordState === 'starting' || studio.recordState === 'saving'} onClick={() => void studio.stop()}><Icon name="stop" /></button>
+          <button className="round play" aria-label={now.playing ? 'Pause' : 'Lire'} disabled={studio.recordState !== 'idle'} onClick={() => void studio.playPause()}>
             <Icon name={now.playing && !recording ? 'pause' : 'play'} />
           </button>
-          <button className="round" aria-label="Arrêter" disabled={studio.recordState === 'starting' || studio.recordState === 'saving'} onClick={() => void studio.stop()}><Icon name="stop" /></button>
           <button className={`round rec ${recording ? 'live' : ''}`} aria-label={recording ? 'Terminer la prise' : 'Enregistrer'}
             disabled={studio.recordState === 'starting' || studio.recordState === 'saving' || !!studio.busy}
             onClick={() => { if (recording) void studio.stop(); else void studio.record(); }}>
-            <Icon name="record" />
+            <span />
           </button>
           <div className="time">
             <strong>{clock(now.position)}</strong>
+            <div className={`vu ${now.level >= 0.99 ? 'clip-warn' : ''}`} title="Niveau de sortie (rouge : saturation)"><b style={{ width: `${Math.sqrt(now.level) * 100}%` }} /></div>
             <small>{recording ? 'Enregistrement…' : studio.recordState === 'starting' ? 'Micro…' : `${studio.project.bpm} BPM`}</small>
           </div>
-          <div className={`vu ${now.level >= 0.99 ? 'clip-warn' : ''}`} title="Niveau de sortie (rouge : saturation)"><b style={{ width: `${Math.sqrt(now.level) * 100}%` }} /></div>
         </footer>
       )}
     </div>

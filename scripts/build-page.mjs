@@ -17,8 +17,10 @@ writeFileSync('dist/page.html', `<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PROJECT STUDIO</title>
+<meta name="theme-color" content="#07070A">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@600;700&display=swap">
 <meta name="claude:search" content="Studio de musique dans le navigateur, en français. Enregistrer une voix, importer une instrumentale, placer des pistes sur une timeline, ajouter des effets, détecter le tempo et exporter le mixage. Thème sombre, pour ordinateur et mobile.">
-<style>${css}header{padding-top:max(10px,env(safe-area-inset-top))}</style></head>
+<style>${css}</style></head>
 <body><div id="root"></div><script>${js}</script></body></html>`);
 // dist/ : page autonome ; site/ : dossier publié par Netlify.
 mkdirSync('site', { recursive: true });

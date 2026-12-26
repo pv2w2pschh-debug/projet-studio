@@ -8,6 +8,10 @@ const LINE: Record<string, string> = {
   trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13', home: 'M4 11l8-7 8 7M6 10v10h4v-5h4v5h4V10',
   studio: 'M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4', mix: 'M6 4v16M12 4v16M18 4v16M4 14h4M10 8h4M16 12h4',
   spark: 'M12 3l2.200 6.800L21 12l-6.800 2.200L12 21l-2.200-6.800L3 12l6.800-2.200z',
+  undo: 'M9 7L4 12l5 5M4 12h10a6 6 0 016 6', redo: 'M15 7l5 5-5 5M20 12H10a6 6 0 00-6 6',
+  zoomIn: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5M8 11h6M11 8v6', zoomOut: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5M8 11h6',
+  cut: 'M12 3v18M5 9l3 3-3 3M19 9l-3 3 3 3', range: 'M7 4v16M17 4v16M10 12h4', copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  up: 'M12 19V5M6 11l6-6 6 6',
   back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', down: 'M5 9l7 7 7-7', close: 'M6 6l12 12M18 6L6 18',
 };
 

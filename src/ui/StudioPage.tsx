@@ -24,7 +24,7 @@ export function StudioPage({ studio, position, go }: { studio: Studio; position:
           </div>
         </div>
         <FileButton className="square" label="Importer" disabled={studio.recordState !== 'idle'} multiple onFiles={(f) => void studio.importFiles(f)}><Icon name="upload" /></FileButton>
-        <button className="square" aria-label="Exporter" title="Exporter le mixage" onClick={() => void studio.exportMix()} disabled={studio.recordState !== 'idle' || !!studio.busy || !p.tracks.some((t) => t.clip)}><Icon name="download" /></button>
+        <button className="square" aria-label="Exporter" title="Exporter le mixage" onClick={() => void studio.exportMix()} disabled={studio.recordState !== 'idle' || !!studio.busy || !p.tracks.some((t) => t.clips.length)}><Icon name="download" /></button>
       </div>
       <Timeline studio={studio} position={position} />
     </div>

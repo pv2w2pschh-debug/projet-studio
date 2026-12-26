@@ -1,4 +1,4 @@
-# PROJECT STUDIO — version 0.2
+# PROJECT STUDIO — version 0.4
 
 Studio musical dans le navigateur (React + TypeScript + Web Audio). Aucun service payant.
 
@@ -16,6 +16,7 @@ Le micro exige `localhost` ou HTTPS.
     src/audio/     moteur, effets, enregistrement, analyse, export
     src/storage/   contrat ProjectRepository + IndexedDB (voir docs/SUPABASE.md)
     src/state/     useStudio : état et actions
+    src/edit/      opérations de montage (fonctions pures)
     src/ui/        pages et composants
     src/ai/        contrat des futurs générateurs
 
@@ -24,9 +25,15 @@ Enregistrement, import, multipiste, lecture/pause/arrêt, volume, panoramique, m
 déplacement sur timeline, EQ, compression, delay, reverb, presets, détection du BPM,
 profil sonore, propositions de réglages, export WAV, sauvegarde locale.
 
+## Montage (0.4)
+Plusieurs clips par piste : couper, supprimer une zone, déplacer (aussi vers une autre piste), raccourcir et
+rallonger (dans la limite de l'audio enregistré), dupliquer, sélection multiple, zoom, annuler/rétablir.
+Le montage ne modifie jamais les fichiers audio. L'historique d'annulation est vidé à la fermeture du projet.
+Testé dans Chromium (souris et gestes tactiles), pas encore dans Safari.
+
 ## Pas encore
 Reconnaissance du style, génération de voix / harmonies / chœurs / ad-libs,
-découpage de clips, annulation, synchronisation en ligne.
+synchronisation en ligne.
 
 ## Correction de justesse (0.2)
 `src/dsp/` : détection YIN et transposition TD-PSOLA, écrites pour le projet.

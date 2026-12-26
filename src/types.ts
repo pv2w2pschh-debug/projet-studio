@@ -11,12 +11,15 @@ export interface Effects {
 }
 
 export interface Clip {
+  id: string;
   assetId: string;
   /** position sur la timeline (s) */
   start: number;
   /** portion ignorée au début de l'audio (s), ex. latence d'enregistrement */
   trim: number;
   duration: number;
+  /** bords coupés à la main, adoucis à la lecture */
+  faded?: ('in' | 'out')[];
 }
 
 export interface Track {
@@ -28,7 +31,7 @@ export interface Track {
   mute: boolean;
   solo: boolean;
   effects: Effects;
-  clip: Clip | null;
+  clips: Clip[];
 }
 
 export interface Project {
@@ -39,6 +42,8 @@ export interface Project {
   updatedAt: number;
   masterVolume: number;
   tracks: Track[];
+  /** tous les audios du projet, y compris ceux qu'un « annuler » peut encore faire revenir */
+  assets?: string[];
 }
 
 export const TRACK_COLORS = ['#ffb547', '#5ad1c4', '#8f9bff', '#ff7a90', '#8ddf6a', '#d68cff'];
@@ -63,7 +68,7 @@ export const newTrack = (index: number, name?: string): Track => ({
   mute: false,
   solo: false,
   effects: flatEffects(),
-  clip: null,
+  clips: [],
 });
 
 export const newProject = (name: string): Project => ({
@@ -77,4 +82,18 @@ export const newProject = (name: string): Project => ({
 });
 
 export const projectEnd = (p: Project): number =>
-  p.tracks.reduce((m, t) => (t.clip ? Math.max(m, t.clip.start + t.clip.duration) : m), 0);
+  p.tracks.reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.start + c.duration), m), 0);
+
+export const assetIds = (p: Project): string[] =>
+  [...new Set(p.tracks.flatMap((t) => t.clips.map((c) => c.assetId)))];
+
+/** Projets créés avant la version 0.4 : un seul bloc par piste (« clip »). */
+export function migrate(p: Project): Project {
+  return {
+    ...p,
+    tracks: p.tracks.map((t) => {
+      const { clip, ...rest } = t as Track & { clip?: Omit<Clip, 'id'> | null };
+      return { ...rest, clips: rest.clips ?? (clip ? [{ ...clip, id: uid() }] : []) };
+    }),
+  };
+}

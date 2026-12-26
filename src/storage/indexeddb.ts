@@ -1,4 +1,4 @@
-import type { Project } from '../types';
+import { assetIds, migrate, type Project } from '../types';
 import type { ProjectRepository } from './repository';
 
 type Store = 'projects' | 'assets';
@@ -51,12 +51,12 @@ export const localRepository: ProjectRepository = {
     const all = (await open())
       ? await run<Project[]>('projects', 'readonly', (s) => s.getAll())
       : ([...memory.projects.values()] as Project[]);
-    return all.sort((a, b) => b.updatedAt - a.updatedAt);
+    return all.map(migrate).sort((a, b) => b.updatedAt - a.updatedAt);
   },
-  get: (id) => read<Project>('projects', id),
+  get: async (id) => { const p = await read<Project>('projects', id); return p && migrate(p); },
   save: (p) => put('projects', p.id, p),
   async remove(p) {
-    for (const t of p.tracks) if (t.clip) await drop('assets', t.clip.assetId);
+    for (const id of new Set([...(p.assets ?? []), ...assetIds(p)])) await drop('assets', id);
     await drop('projects', p.id);
   },
   // ArrayBuffer plutôt que Blob : plus fiable sur certains Safari.

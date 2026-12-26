@@ -64,7 +64,8 @@ export function AutoTune({ studio, track, onLive }: { studio: Studio; track: Tra
   const enable = (value: boolean) => studio.updateTrack(track.id, (t) => ({
     ...t, effects: { ...t.effects, enabled: value ? true : t.effects.enabled, pitch: { ...(t.effects.pitch ?? defaultPitch()), on: value } },
   }));
-  const points = on && track.clip ? engine.pitchPoints(track.clip.assetId, pitch) : null;
+  const main = track.clips.length ? track.clips.reduce((a, b) => (b.duration > a.duration ? b : a)) : null;
+  const points = on && main ? engine.pitchPoints(main.assetId, pitch) : null;
   const notes = points ? sungNotes(points) : [];
   const natural = pitch.amount === 0.8 && pitch.speed === 100;
   const hard = pitch.amount === 1 && pitch.speed === 0;
@@ -124,7 +125,7 @@ export function AutoTune({ studio, track, onLive }: { studio: Studio; track: Tra
       <Slider label="Intensité" min={0} max={1} step={0.05} value={pitch.amount} format={(v) => `${Math.round(v * 100)} %`} onChange={(amount) => set({ amount })} />
       <Slider label="Temps d’accroche" min={0} max={400} step={10} value={pitch.speed} format={(v) => (v === 0 ? 'immédiat' : `${v} ms`)} onChange={(speed) => set({ speed })} />
       {studio.tuning !== null && <p role="status">Calcul de la correction… {Math.round(studio.tuning * 100)} %</p>}
-      {on && !track.clip && <p className="note">Enregistrez ou importez une voix sur cette piste.</p>}
+      {on && !main && <p className="note">Enregistrez ou importez une voix sur cette piste.</p>}
       {points && points.length > 0 && (
         <>
           <Curve points={points} />

@@ -10,7 +10,7 @@ function Arrangement({ project }: { project: Project }) {
   return (
     <span className="arrangement" aria-hidden="true">
       {project.tracks.slice(0, 5).map((t) => (
-        <span key={t.id}>{t.clip && <i style={{ left: `${(t.clip.start / end) * 100}%`, width: `${(t.clip.duration / end) * 100}%`, background: t.color }} />}</span>
+        <span key={t.id}>{t.clips.map((c) => <i key={c.id} style={{ left: `${(c.start / end) * 100}%`, width: `${(c.duration / end) * 100}%`, background: t.color }} />)}</span>
       ))}
     </span>
   );

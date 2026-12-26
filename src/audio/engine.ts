@@ -1,7 +1,8 @@
 import type { PitchPoint } from '../dsp/corrector';
 import { correctSignal } from '../dsp/offline';
 import type { PitchSettings } from '../dsp/scales';
-import type { Project, Track } from '../types';
+import type { Clip, Project, Track } from '../types';
+import { continues } from '../edit/clips';
 import { projectEnd } from '../types';
 import { ensurePlaybackSession } from './session';
 import { createChain, isAudible, tailSeconds, type Chain } from './effects';
@@ -13,7 +14,31 @@ const activePitch = (t: Track) => (t.effects.enabled && t.effects.pitch?.on ? t.
 
 /** Change quand la lecture doit utiliser un autre audio (correction activée ou réglée). */
 export const tuningSignature = (p: Project): string =>
-  p.tracks.map((t) => { const s = activePitch(t); return s && t.clip ? `${t.clip.assetId}:${tuneKey(s)}` : ''; }).join(';');
+  p.tracks.map((t) => { const s = activePitch(t); return s ? [...new Set(t.clips.map((c) => `${c.assetId}:${tuneKey(s)}`))].sort().join(',') : ''; }).join(';');
+
+const FADE = 0.005;
+
+/**
+ * Branche un clip sur la chaîne de sa piste. Un bord réellement coupé reçoit un fondu de 5 ms
+ * contre les « clics » ; un clip entier ou simplement découpé est lu tel quel.
+ */
+function connectClip(ctx: BaseAudioContext, source: AudioBufferSourceNode, destination: AudioNode, clip: Clip,
+  siblings: Clip[], length: number, at: number, into: number): void {
+  const fadeIn = clip.trim > 0 && clip.faded?.includes('in') && !siblings.some((c) => continues(c, clip));
+  const fadeOut = clip.trim + clip.duration < length - 1e-4 && clip.faded?.includes('out') && !siblings.some((c) => continues(clip, c));
+  if (!fadeIn && !fadeOut) { source.connect(destination); return; }
+  const gain = ctx.createGain();
+  const end = at + clip.duration - into;
+  if (fadeIn && into === 0) {
+    gain.gain.setValueAtTime(0, at);
+    gain.gain.linearRampToValueAtTime(1, at + Math.min(FADE, clip.duration / 2));
+  } else gain.gain.setValueAtTime(1, at);
+  if (fadeOut) {
+    gain.gain.setValueAtTime(1, Math.max(at, end - Math.min(FADE, clip.duration / 2)));
+    gain.gain.linearRampToValueAtTime(0, end);
+  }
+  source.connect(gain).connect(destination);
+}
 
 /** Moteur de lecture Web Audio : transport, bus maître, export hors ligne. */
 export class AudioEngine {
@@ -21,12 +46,13 @@ export class AudioEngine {
   private master: GainNode | null = null;
   private meter: AnalyserNode | null = null;
   private chains = new Map<string, Chain>();
-  private sources = new Map<string, AudioBufferSourceNode>();
+  private sources = new Map<string, AudioBufferSourceNode[]>();
   private startedAt = 0;
   private offset = 0;
   private generation = 0;
   readonly buffers = new Map<string, AudioBuffer>();
-  private tuned = new Map<string, { key: string; buffer: AudioBuffer; points: PitchPoint[] }>();
+  /** voix corrigées, par audio et par réglage (deux pistes peuvent partager un audio) */
+  private tuned = new Map<string, { buffer: AudioBuffer; points: PitchPoint[] }>();
   private pending = new Map<string, Promise<void>>();
   state: TransportState = 'stopped';
   /** atténuation (dB) appliquée au dernier export pour éviter la saturation */
@@ -49,20 +75,20 @@ export class AudioEngine {
   }
 
   pitchPoints(assetId: string, settings: PitchSettings): PitchPoint[] | null {
-    const t = this.tuned.get(assetId);
-    return t && t.key === tuneKey(settings) ? t.points : null;
+    return this.tuned.get(`${assetId}|${tuneKey(settings)}`)?.points ?? null;
   }
 
   /** Calcule les voix corrigées qui manquent (mises en cache par réglage). */
   async prepare(project: Project, onProgress?: (done: number) => void): Promise<void> {
+    const wanted = new Map<string, { id: string; settings: PitchSettings }>();
     for (const track of project.tracks) {
       const settings = activePitch(track);
-      const id = track.clip?.assetId;
-      const source = id && this.buffers.get(id);
-      if (!settings || !id || !source) continue;
-      const key = tuneKey(settings);
-      if (this.tuned.get(id)?.key === key) continue;
-      let job = this.pending.get(id + key);
+      if (settings) for (const clip of track.clips) wanted.set(`${clip.assetId}|${tuneKey(settings)}`, { id: clip.assetId, settings });
+    }
+    for (const [name, { id, settings }] of wanted) {
+      const source = this.buffers.get(id);
+      if (!source || this.tuned.has(name)) continue;
+      let job = this.pending.get(name);
       if (!job) {
         job = (async () => {
           // une voix est traitée en mono
@@ -74,21 +100,24 @@ export class AudioEngine {
           const { data, points } = await correctSignal(mono, source.sampleRate, settings, onProgress);
           const buffer = this.context().createBuffer(1, data.length, source.sampleRate);
           buffer.getChannelData(0).set(data);
-          this.tuned.set(id, { key, buffer, points });
-        })().finally(() => this.pending.delete(id + key));
-        this.pending.set(id + key, job);
+          this.tuned.set(name, { buffer, points });
+          // limite la mémoire : on oublie les réglages les plus anciens qui ne servent plus
+          for (const old of this.tuned.keys()) {
+            if (this.tuned.size <= wanted.size + 4) break;
+            if (!wanted.has(old)) this.tuned.delete(old);
+          }
+        })().finally(() => this.pending.delete(name));
+        this.pending.set(name, job);
       }
       await job;
     }
   }
 
   /** Audio à jouer : voix corrigée si la correction est active, sinon l'original. */
-  private audioFor(track: Track): AudioBuffer | undefined {
-    const id = track.clip?.assetId;
-    if (!id) return undefined;
+  private audioFor(track: Track, assetId: string): AudioBuffer | undefined {
     const settings = activePitch(track);
-    const tuned = settings && this.tuned.get(id);
-    return tuned && tuned.key === tuneKey(settings) ? tuned.buffer : this.buffers.get(id);
+    const tuned = settings && this.tuned.get(`${assetId}|${tuneKey(settings)}`);
+    return tuned ? tuned.buffer : this.buffers.get(assetId);
   }
 
   decode(data: ArrayBuffer): Promise<AudioBuffer> {
@@ -126,16 +155,19 @@ export class AudioEngine {
       const chain = createChain(ctx, this.master!);
       chain.update(track, isAudible(track, project.tracks));
       this.chains.set(track.id, chain);
-      const clip = track.clip;
-      const buffer = this.audioFor(track);
-      if (!clip || !buffer) continue;
-      const into = Math.max(0, from - clip.start);
-      if (into >= clip.duration) continue;
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(chain.input);
-      source.start(when + Math.max(0, clip.start - from), clip.trim + into, clip.duration - into);
-      this.sources.set(track.id, source);
+      const playing: AudioBufferSourceNode[] = [];
+      for (const clip of track.clips) {
+        const buffer = this.audioFor(track, clip.assetId);
+        const into = Math.max(0, from - clip.start);
+        if (!buffer || into >= clip.duration) continue;
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        const at = when + Math.max(0, clip.start - from);
+        connectClip(ctx, source, chain.input, clip, track.clips, buffer.duration, at, into);
+        source.start(at, clip.trim + into, clip.duration - into);
+        playing.push(source);
+      }
+      this.sources.set(track.id, playing);
     }
     this.startedAt = when;
     this.state = 'playing';
@@ -151,7 +183,7 @@ export class AudioEngine {
     }
     for (const [id, chain] of this.chains) {
       if (!project.tracks.some((t) => t.id === id)) {
-        this.sources.get(id)?.stop();
+        this.sources.get(id)?.forEach((s) => s.stop());
         chain.dispose();
         this.chains.delete(id);
       }
@@ -193,14 +225,17 @@ export class AudioEngine {
     master.gain.value = project.masterVolume;
     master.connect(offline.destination);
     for (const track of project.tracks) {
-      const buffer = this.audioFor(track);
-      if (!track.clip || !buffer || !isAudible(track, project.tracks)) continue;
+      if (!track.clips.length || !isAudible(track, project.tracks)) continue;
       const chain = createChain(offline, master);
       chain.update(track, true);
-      const source = offline.createBufferSource();
-      source.buffer = buffer;
-      source.connect(chain.input);
-      source.start(track.clip.start, track.clip.trim, track.clip.duration);
+      for (const clip of track.clips) {
+        const buffer = this.audioFor(track, clip.assetId);
+        if (!buffer) continue;
+        const source = offline.createBufferSource();
+        source.buffer = buffer;
+        connectClip(offline, source, chain.input, clip, track.clips, buffer.duration, clip.start, 0);
+        source.start(clip.start, clip.trim, clip.duration);
+      }
     }
     const mix = await offline.startRendering();
     let peak = 0;
@@ -216,7 +251,7 @@ export class AudioEngine {
   }
 
   private teardown(): void {
-    for (const s of this.sources.values()) {
+    for (const s of [...this.sources.values()].flat()) {
       try { s.stop(); } catch { /* déjà arrêtée */ }
     }
     this.sources.clear();

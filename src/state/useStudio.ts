@@ -5,7 +5,7 @@ import { stopMonitor } from '../audio/monitor';
 import { micErrorMessage, startRecording, type CaptureMode, type Recording } from '../audio/recorder';
 import { saveMix } from '../platform';
 import { repository } from '../storage';
-import { newProject, newTrack, uid, type Project, type Track } from '../types';
+import { assetIds, newProject, newTrack, uid, type Project, type Track } from '../types';
 
 export type RecordState = 'idle' | 'starting' | 'recording' | 'saving';
 
@@ -32,6 +32,10 @@ export function useStudio() {
   const recording = useRef<{ rec: Recording; trackId: string; from: number; when: number } | null>(null);
   const timer = useRef<number>();
   const loading = useRef(0);
+  /** historique pour annuler / rétablir (le projet est immuable : on garde des références) */
+  const past = useRef<Project[]>([]);
+  const future = useRef<Project[]>([]);
+  const lastChange = useRef(0);
 
   const persist = useCallback(async () => {
     window.clearTimeout(timer.current);
@@ -55,9 +59,49 @@ export function useStudio() {
     }
   }, [persist]);
 
-  const update = useCallback((change: (p: Project) => Project) => {
-    if (ref.current) commit({ ...change(ref.current), updatedAt: Date.now() });
+  /**
+   * `step` : « nouveau » pour une action de montage (toujours une étape d'annulation),
+   * sinon les changements rapprochés (curseur que l'on glisse) forment une seule étape.
+   */
+  const update = useCallback((change: (p: Project) => Project, step: 'merge' | 'new' = 'merge') => {
+    const before = ref.current;
+    if (!before) return;
+    const after = change(before);
+    if (after === before) return;
+    const now = Date.now();
+    if (step === 'new' || now - lastChange.current > 700 || !past.current.length) {
+      past.current.push(before);
+      if (past.current.length > 100) past.current.shift();
+    }
+    lastChange.current = step === 'new' ? 0 : now;
+    future.current = [];
+    commit({ ...after, assets: [...new Set([...(before.assets ?? []), ...assetIds(before), ...assetIds(after)])], updatedAt: now });
   }, [commit]);
+
+  const restart = useCallback(async () => {
+    if (ref.current && engine.state === 'playing') await engine.seek(engine.position(), ref.current);
+  }, []);
+
+  /** Action de montage : une étape d'annulation, et la lecture reprend avec le nouvel agencement. */
+  const edit = useCallback((change: (p: Project) => Project) => {
+    if (taking.current) return;
+    update(change, 'new');
+    void restart();
+  }, [update, restart]);
+
+  const travel = useCallback((from: { current: Project[] }, to: { current: Project[] }) => {
+    const current = ref.current;
+    if (!current || taking.current) return;
+    const target = from.current.pop();
+    if (!target) return;
+    to.current.push(current);
+    lastChange.current = 0;
+    commit({ ...target, assets: current.assets, updatedAt: Date.now() });
+    setSelected((id) => (target.tracks.some((t) => t.id === id) ? id : target.tracks[0]?.id ?? ''));
+    void restart();
+  }, [commit, restart]);
+  const undo = useCallback(() => travel(past, future), [travel]);
+  const redo = useCallback(() => travel(future, past), [travel]);
 
   const updateTrack = useCallback((id: string, change: Partial<Track> | ((t: Track) => Track)) => {
     update((p) => ({
@@ -114,13 +158,19 @@ export function useStudio() {
     const p = await repository.get(id).catch(() => undefined);
     if (!p || token !== loading.current) return false;
     setBusy('Chargement du projet…');
+    past.current = [];
+    future.current = [];
+    // l'historique repart de zéro : les audios qui ne servent plus peuvent être effacés
+    const used = assetIds(p);
+    for (const id of p.assets ?? []) if (!used.includes(id)) await repository.removeAsset(id).catch(() => undefined);
+    p.assets = used;
     let missing = 0;
-    for (const t of p.tracks) {
-      if (!t.clip || engine.buffers.has(t.clip.assetId)) continue;
+    for (const assetId of used) {
+      if (engine.buffers.has(assetId)) continue;
       try {
-        const blob = await repository.getAsset(t.clip.assetId);
+        const blob = await repository.getAsset(assetId);
         if (!blob) throw new Error('absent');
-        engine.buffers.set(t.clip.assetId, await engine.decode(await blob.arrayBuffer()));
+        engine.buffers.set(assetId, await engine.decode(await blob.arrayBuffer()));
       } catch { missing++; }
     }
     setBusy('');
@@ -162,18 +212,18 @@ export function useStudio() {
     try { await repository.saveAsset(assetId, blob); }
     catch { setMessage('Audio chargé, mais non sauvegardé (stockage plein ?).'); }
     const trim = Math.min(opts.trim ?? 0, Math.max(0, buffer.duration - 0.05));
-    const clip = { assetId, start: opts.start ?? 0, trim, duration: buffer.duration - trim };
+    const clip = { id: uid(), assetId, start: opts.start ?? 0, trim, duration: buffer.duration - trim };
     let id = '';
     update((p) => {
-      const target = p.tracks.find((t) => t.id === opts.trackId && !t.clip);
+      const target = p.tracks.find((t) => t.id === opts.trackId && !t.clips.length);
       if (target) {
         id = target.id;
-        return { ...p, tracks: p.tracks.map((t) => (t === target ? { ...t, clip } : t)) };
+        return { ...p, tracks: p.tracks.map((t) => (t === target ? { ...t, clips: [clip] } : t)) };
       }
-      const track = { ...newTrack(p.tracks.length, name), clip };
+      const track = { ...newTrack(p.tracks.length, name), clips: [clip] };
       id = track.id;
       return { ...p, tracks: [...p.tracks, track] };
-    });
+    }, 'new');
     setSelected(id);
   }, [update]);
 
@@ -194,7 +244,7 @@ export function useStudio() {
     }
     setBusy('');
     // Après une instrumentale, la piste vide (« Voix ») est prête pour la prise.
-    const empty = ref.current?.tracks.find((t) => !t.clip);
+    const empty = ref.current?.tracks.find((t) => !t.clips.length);
     if (asInstrumental && empty) setSelected(empty.id);
     if (failed.length) setMessage(`Format audio non pris en charge : ${failed.join(', ')}. Essayez WAV ou MP3.`);
     if (ref.current && engine.state === 'playing') await engine.seek(engine.position(), ref.current);
@@ -241,7 +291,7 @@ export function useStudio() {
       rec = await startRecording(ctx);
       const when = await engine.play(ref.current!);
       const tracks = ref.current!.tracks;
-      const target = tracks.find((t) => t.id === selectedId && !t.clip) ?? tracks.find((t) => !t.clip);
+      const target = tracks.find((t) => t.id === selectedId && !t.clips.length) ?? tracks.find((t) => !t.clips.length);
       recording.current = { rec, trackId: target?.id ?? '', from, when };
       setRecordState('recording');
     } catch (e) {
@@ -268,22 +318,17 @@ export function useStudio() {
     if (ref.current && recordState === 'idle') await engine.seek(time, ref.current);
   }, [recordState]);
 
-  const restart = useCallback(async () => {
-    if (ref.current && engine.state === 'playing') await engine.seek(engine.position(), ref.current);
-  }, []);
-
   const addTrack = useCallback(() => {
     const track = newTrack(ref.current?.tracks.length ?? 0);
-    update((p) => ({ ...p, tracks: [...p.tracks, track] }));
+    update((p) => ({ ...p, tracks: [...p.tracks, track] }), 'new');
     setSelected(track.id);
   }, [update]);
 
+  // l'audio reste en mémoire tant qu'on peut annuler ; il est effacé à la prochaine ouverture
   const removeTrack = useCallback(async (id: string) => {
-    const track = ref.current?.tracks.find((t) => t.id === id);
-    update((p) => ({ ...p, tracks: p.tracks.filter((t) => t.id !== id) }));
+    update((p) => ({ ...p, tracks: p.tracks.filter((t) => t.id !== id) }), 'new');
     setSelected(ref.current?.tracks[0]?.id ?? '');
     await persist();
-    if (track?.clip) await repository.removeAsset(track.clip.assetId);
   }, [persist, update]);
 
   const exportMix = useCallback(async () => {
@@ -302,7 +347,7 @@ export function useStudio() {
   return {
     project, recents, selectedId, setSelected, recordState, message, setMessage, busy, saved,
     update, updateTrack, openProject, createProject, deleteProject, importFiles, record, stop,
-    playPause, seek, restart, addTrack, removeTrack, exportMix, refreshRecents,
+    playPause, seek, restart, edit, undo, redo, canUndo: past.current.length > 0, canRedo: future.current.length > 0, addTrack, removeTrack, exportMix, refreshRecents,
     captureMode, latencyMs, changeLatency, tuning,
   };
 }

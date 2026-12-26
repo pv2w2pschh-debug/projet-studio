@@ -51,6 +51,18 @@ export function App() {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      const typing = (e.target as HTMLElement).matches('textarea, input:not([type=range]):not([type=checkbox])');
+      if (typing || !(e.ctrlKey || e.metaKey)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) { e.preventDefault(); studio.undo(); }
+      else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); studio.redo(); }
+    };
+    addEventListener('keydown', key);
+    return () => removeEventListener('keydown', key);
+  }, [studio.undo, studio.redo]);
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
       if (e.code !== 'Space' || /INPUT|BUTTON|TEXTAREA/.test((e.target as HTMLElement).tagName)) return;
       e.preventDefault();
       if (studio.recordState === 'recording') void studio.stop();

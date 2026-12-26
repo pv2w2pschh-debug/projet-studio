@@ -34,17 +34,19 @@ export function Assistant({ studio }: { studio: Studio }) {
   const track = p.tracks.find((t) => t.id === studio.selectedId) ?? p.tracks[0];
   const [result, setResult] = useState<{ id: string; data: Analysis; bpm: number | null } | null>(null);
   const [running, setRunning] = useState(false);
-  const buffer = track?.clip && engine.buffers.get(track.clip.assetId);
-  const current = result && track?.clip && result.id === track.clip.assetId ? result : null;
+  // le plus long clip de la piste
+  const clip = track?.clips.length ? track.clips.reduce((a, b) => (b.duration > a.duration ? b : a)) : null;
+  const buffer = clip && engine.buffers.get(clip.assetId);
+  const clipKey = clip ? `${clip.id}:${clip.trim}:${clip.duration}` : '';
+  const current = result && result.id === clipKey ? result : null;
 
   const run = () => {
-    if (!buffer || !track.clip) return;
+    if (!buffer || !clip) return;
     setRunning(true);
-    const clip = track.clip;
     setTimeout(() => {
       const from = Math.floor(clip.trim * buffer.sampleRate);
-      const data = analyse(buffer.getChannelData(0).subarray(from), buffer.sampleRate);
-      setResult({ id: clip.assetId, data, bpm: data.bpm });
+      const data = analyse(buffer.getChannelData(0).subarray(from, from + Math.ceil(clip.duration * buffer.sampleRate)), buffer.sampleRate);
+      setResult({ id: clipKey, data, bpm: data.bpm });
       setRunning(false);
     }, 30);
   };

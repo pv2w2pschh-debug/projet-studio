@@ -5,6 +5,7 @@ import type { Effects } from '../types';
 import { AutoTune } from './AutoTune';
 import { Icon, Knob } from './common';
 import { Meter } from './Meter';
+import { Voices } from './Voices';
 import { defaultLimiter, type LimiterSettings } from '../dsp/limiter';
 import { defaultPitch, NOTE_NAMES, SCALES } from '../dsp/scales';
 
@@ -27,6 +28,7 @@ export function Mixer({ studio }: { studio: Studio }) {
   const [tab, setTab] = useState('eq');
   const [tune, setTune] = useState(false);
   const [live, setLive] = useState(false);
+  const [vocal, setVocal] = useState(false);
   if (!track) return <div className="page"><p className="empty">Ajoutez une piste dans le studio pour la mixer.</p></div>;
   const fx = track.effects;
   const set = (change: Partial<Effects>) => studio.updateTrack(track.id, (t) => ({ ...t, effects: { ...t.effects, ...change } }));
@@ -79,6 +81,12 @@ export function Mixer({ studio }: { studio: Studio }) {
       </button>
       {/* toujours monté : le direct continue pendant qu'on règle les effets */}
       <div hidden={!tune}><AutoTune key={track.id} studio={studio} track={track} onLive={setLive} /></div>
+
+      <button className={`tune-row ${vocal ? 'open' : ''}`} aria-expanded={vocal} onClick={() => setVocal(!vocal)}>
+        <span><b>Production vocale</b><small>Doublages, harmonies, chœurs, ad-libs</small></span>
+        <Icon name={vocal ? 'down' : 'next'} />
+      </button>
+      {vocal && <Voices key={track.voiceOf ?? track.id} studio={studio} track={track} />}
 
       <div className="presets" role="group" aria-label="Presets vocaux">
         {PRESETS.map((x) => (

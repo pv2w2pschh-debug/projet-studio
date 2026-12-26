@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CHAIN_DELAY } from '../audio/effects';
 import { engine, tuningSignature } from '../audio/engine';
+import { adlibEffects, voiceEffects, type VoiceSpec } from '../audio/voices';
+import { encodeWav } from '../audio/wav';
+import { shiftVoice } from '../dsp/harmony';
+import type { ScaleId } from '../dsp/scales';
 import { stopMonitor } from '../audio/monitor';
 import { micErrorMessage, startRecording, type CaptureMode, type Recording } from '../audio/recorder';
 import { saveMix } from '../platform';
@@ -223,10 +227,10 @@ export function useStudio() {
     const clip = { id: uid(), assetId, start: opts.start ?? 0, trim, duration: buffer.duration - trim };
     let id = '';
     update((p) => {
-      const target = p.tracks.find((t) => t.id === opts.trackId && !t.clips.length);
+      const target = p.tracks.find((t) => t.id === opts.trackId && (!t.clips.length || t.adlib));
       if (target) {
         id = target.id;
-        return { ...p, tracks: p.tracks.map((t) => (t === target ? { ...t, clips: [clip] } : t)) };
+        return { ...p, tracks: p.tracks.map((t) => (t === target ? { ...t, clips: [...t.clips, clip] } : t)) };
       }
       const track = { ...newTrack(p.tracks.length, name), clips: [clip] };
       id = track.id;
@@ -308,7 +312,7 @@ export function useStudio() {
       rec = await startRecording(ctx);
       const when = await engine.play(ref.current!, countIn * 4);
       const tracks = ref.current!.tracks;
-      const target = tracks.find((t) => t.id === selectedId && !t.clips.length) ?? tracks.find((t) => !t.clips.length);
+      const target = tracks.find((t) => t.id === selectedId && (!t.clips.length || t.adlib)) ?? tracks.find((t) => !t.clips.length);
       recording.current = { rec, trackId: target?.id ?? '', from, when };
       setRecordState('recording');
     } catch (e) {
@@ -356,9 +360,56 @@ export function useStudio() {
   // l'audio reste en mémoire tant qu'on peut annuler ; il est effacé à la prochaine ouverture
   const removeTrack = useCallback(async (id: string) => {
     update((p) => ({ ...p, tracks: p.tracks.filter((t) => t.id !== id) }), 'new');
-    setSelected(ref.current?.tracks[0]?.id ?? '');
+    setSelected((current) => (current === id ? ref.current?.tracks[0]?.id ?? '' : current));
     await persist();
   }, [persist, update]);
+
+  /** Ajoute une piste d'ad-libs prête à enregistrer. */
+  const addAdlib = useCallback(() => {
+    const track = { ...newTrack(ref.current?.tracks.length ?? 0, 'Ad-libs'), effects: adlibEffects(), pan: 0.35, volume: 0.8, adlib: true };
+    update((p) => ({ ...p, tracks: [...p.tracks, track] }), 'new');
+    setSelected(track.id);
+  }, [update]);
+
+  /** Fabrique de nouvelles pistes (doublages, harmonies, chœurs) à partir des clips d'une voix. */
+  const addVoices = useCallback(async (sourceId: string, specs: VoiceSpec[], key: number, scale: ScaleId, choir = false) => {
+    const project = ref.current;
+    const source = project?.tracks.find((t) => t.id === sourceId);
+    if (!project || !source?.clips.length || taking.current || !specs.length) return;
+    const total = source.clips.reduce((n, c) => n + c.duration, 0);
+    if (total > 300) { setMessage('Voix trop longue : découpez-la (5 minutes au maximum par piste).'); return; }
+    taking.current = true; // bloque enregistrement et montage pendant le calcul
+    engine.stop();
+    try {
+      const tracks: Track[] = [];
+      for (const [n, spec] of specs.entries()) {
+        setBusy(`Création des voix… ${n + 1}/${specs.length}`);
+        const track: Track = { ...newTrack(project.tracks.length + n, spec.name), effects: voiceEffects(source, choir), pan: spec.pan, volume: spec.volume, voiceOf: source.id };
+        for (const clip of source.clips) {
+          const audio = await engine.voiceAudio(project, source, clip.assetId);
+          if (!audio) continue;
+          const part = audio.data.subarray(Math.round(clip.trim * audio.rate), Math.round((clip.trim + clip.duration) * audio.rate));
+          const data = await shiftVoice(part, audio.rate, { key, scale, degrees: spec.degrees, cents: spec.cents });
+          if (!data.length) continue;
+          const buffer = engine.context().createBuffer(1, data.length, audio.rate);
+          buffer.getChannelData(0).set(data);
+          const assetId = uid();
+          engine.buffers.set(assetId, buffer);
+          await repository.saveAsset(assetId, encodeWav(buffer));
+          track.clips.push({ id: uid(), assetId, start: clip.start + spec.delay, trim: 0, duration: buffer.duration });
+        }
+        tracks.push(track);
+      }
+      if (ref.current?.id === project.id) {
+        update((p) => ({ ...p, tracks: [...p.tracks, ...tracks] }), 'new');
+        setMessage(`${tracks.length} voix ajoutée${tracks.length > 1 ? 's' : ''}.`);
+      }
+    } catch {
+      setMessage('La création des voix a échoué (mémoire ou stockage insuffisant ?).');
+    }
+    setBusy('');
+    taking.current = false;
+  }, [update]);
 
   const exportMix = useCallback(async () => {
     if (!ref.current) return;
@@ -378,7 +429,7 @@ export function useStudio() {
     update, updateTrack, openProject, createProject, deleteProject, importFiles, record, stop,
     playPause, seek, restart, edit, undo, redo, canUndo: past.current.length > 0, canRedo: future.current.length > 0, addTrack, removeTrack, exportMix, refreshRecents,
     captureMode, latencyMs, changeLatency, tuning,
-    click, toggleClick, countIn, changeCountIn,
+    click, toggleClick, countIn, changeCountIn, addAdlib, addVoices,
   };
 }
 

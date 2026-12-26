@@ -36,6 +36,10 @@ export interface Track {
   solo: boolean;
   effects: Effects;
   clips: Clip[];
+  /** voix créée à partir d'une autre piste */
+  voiceOf?: string;
+  /** piste d'ad-libs : les prises s'y ajoutent */
+  adlib?: boolean;
 }
 
 export interface Project {

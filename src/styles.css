@@ -229,3 +229,9 @@ select{width:100%;min-width:0;height:44px;font-size:16px;background:#0d0d12;colo
 .knobs{flex-wrap:wrap}.knobs .knob{flex-basis:70px}
 .tabs{overflow-x:auto}.tabs button{padding:0 8px}
 .check.center{justify-content:center}.module .note{text-align:center}
+
+/* Production vocale */
+.voices{margin-bottom:12px;display:flex;flex-direction:column;gap:6px}.voices h3{margin:6px 0 0}.voices .note{margin:0}.voices .check{min-height:36px}
+.voice{border:1px solid var(--line);border-radius:14px;padding:0 12px}.voice summary{min-height:44px;display:flex;align-items:center;gap:10px;font-weight:600;cursor:pointer}
+.voice summary::before{content:'';width:10px;height:10px;border-radius:3px;background:var(--c)}.voice[open]{padding-bottom:10px}
+@media (max-width:760px){.page-head .sub{gap:6px}.bpm{gap:4px;font-size:11px}.bpm input{width:44px;padding:0 2px}.tempo-btn{padding:0 8px}.status{font-size:10px;white-space:nowrap}}

@@ -8,8 +8,9 @@ import type { PitchSettings } from './scales';
 export async function correctSignal(
   input: Float32Array, rate: number, settings: PitchSettings,
   onProgress?: (done: number) => void,
+  /** autre traitement fondé sur le même moteur (voix d'harmonie) */
+  corrector: PitchCorrector = new PitchCorrector(rate, settings),
 ): Promise<{ data: Float32Array; points: PitchPoint[] }> {
-  const corrector = new PitchCorrector(rate, settings);
   const { latency } = corrector;
   const data = new Float32Array(input.length);
   const points: PitchPoint[] = [];

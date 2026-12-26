@@ -174,6 +174,16 @@ export class AudioEngine {
     return tuned ? tuned.buffer : this.buffers.get(assetId);
   }
 
+  /** Voix telle qu'on l'entend (corrigée si l'Auto-Tune est actif), en mono. */
+  async voiceAudio(project: Project, track: Track, assetId: string): Promise<{ data: Float32Array; rate: number } | null> {
+    await this.prepare(project);
+    const buffer = this.audioFor(track, assetId);
+    if (!buffer) return null;
+    const data = buffer.getChannelData(0).slice();
+    for (let c = 1; c < buffer.numberOfChannels; c++) buffer.getChannelData(c).forEach((v, i) => { data[i] = (data[i] + v) / 2; });
+    return { data, rate: buffer.sampleRate };
+  }
+
   decode(data: ArrayBuffer): Promise<AudioBuffer> {
     return this.context().decodeAudioData(data.slice(0));
   }

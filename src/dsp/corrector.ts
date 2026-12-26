@@ -27,16 +27,16 @@ export class PitchCorrector {
   private readonly diff: Float32Array;
   private written = 0;
   private period = UNVOICED;
-  private voiced = false;
-  private ratio = 1;
+  protected voiced = false;
+  protected ratio = 1;
   private shift = 0; // correction lissée, en demi-tons
-  private target: number | null = null;
+  protected target: number | null = null;
   private synth = UNVOICED;
   private mark = UNVOICED;
   /** dernière mesure (pour l'affichage) */
   last: PitchPoint | null = null;
 
-  constructor(private readonly rate: number, private settings: PitchSettings) {
+  constructor(private readonly rate: number, protected settings: PitchSettings) {
     this.factor = Math.max(1, Math.round(rate / 11025));
     this.minT = Math.floor(rate / 1000);
     this.maxT = Math.ceil(rate / 75);
@@ -124,7 +124,7 @@ export class PitchCorrector {
     }
   }
 
-  private retune(): void {
+  protected retune(): void {
     const time = (this.written - this.window / 2) / this.rate;
     if (!this.voiced) {
       this.ratio = 1;

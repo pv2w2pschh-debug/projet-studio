@@ -1,4 +1,4 @@
-# PROJECT STUDIO — version 0.4
+# PROJECT STUDIO — version 0.5
 
 Studio musical dans le navigateur (React + TypeScript + Web Audio). Aucun service payant.
 
@@ -31,8 +31,14 @@ rallonger (dans la limite de l'audio enregistré), dupliquer, sélection multipl
 Le montage ne modifie jamais les fichiers audio. L'historique d'annulation est vidé à la fermeture du projet.
 Testé dans Chromium (souris et gestes tactiles), pas encore dans Safari.
 
+## Tempo, mixage, voix (0.5)
+- Métronome (jamais exporté), décompte de 1 ou 2 mesures, tap tempo, calage des clips sur les temps (sans étirement).
+- Égaliseur 7 bandes, compresseur réglable, limiteur sur le volume général, vumètres par piste.
+- Doublages, harmonies et chœurs fabriqués à partir d'une voix enregistrée (`src/dsp/harmony.ts`), piste d'ad-libs.
+Testé dans Chromium avec des sons synthétiques ; pas encore avec une vraie voix ni sur Safari.
+
 ## Pas encore
-Reconnaissance du style, génération de voix / harmonies / chœurs / ad-libs,
+Reconnaissance du style, génération de voix par IA,
 synchronisation en ligne.
 
 ## Correction de justesse (0.2)

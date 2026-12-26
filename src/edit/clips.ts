@@ -109,3 +109,12 @@ export function moveClips(p: Project, ids: string[], seconds: number, lanes = 0)
 export const continues = (before: Clip, after: Clip): boolean =>
   before.assetId === after.assetId && Math.abs(clipEnd(before) - after.start) < 1e-4
   && Math.abs(before.trim + before.duration - after.trim) < 1e-4;
+
+/** Pose le début de chaque clip choisi sur la grille (un temps ou une mesure) la plus proche. */
+export function quantize(p: Project, ids: string[], grid: number): Project {
+  return mapClips(p, (clips) => clips.map((c) => (ids.includes(c.id) ? { ...c, start: ms(Math.round(c.start / grid) * grid) } : c)));
+}
+
+/** Après un changement de tempo : les clips gardent leur mesure et leur temps (l'audio n'est pas étiré). */
+export const followTempo = (p: Project, from: number, to: number): Project =>
+  mapClips(p, (clips) => clips.map((c) => ({ ...c, start: ms((c.start * from) / to) })));

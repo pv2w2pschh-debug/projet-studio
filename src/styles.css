@@ -212,3 +212,9 @@ select{width:100%;min-width:0;height:44px;font-size:16px;background:#0d0d12;colo
  .lane{height:98px}.head{padding:4px 8px;gap:0}.lane.ruler{height:28px}
  .hint{margin-top:38px}.edit-hint{min-height:0;margin:4px 0;font-size:11px}
 }
+
+/* Tempo */
+.tempo-btn{min-height:30px;padding:0 10px;border:0;border-radius:8px;background:var(--tint);font-size:12px;font-weight:600}
+.round.on{background:var(--tint);color:var(--accent);box-shadow:inset 0 0 0 1px #8b5cf6}
+.seg3,.seg4{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}.seg3 .btn,.seg4 .btn{padding:0 6px;font-size:13px}
+.seg4{grid-template-columns:1fr 1fr 2fr}.label{font-size:13px}

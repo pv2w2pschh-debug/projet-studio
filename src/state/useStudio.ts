@@ -22,6 +22,12 @@ export function useStudio() {
   const [latencyMs, setLatency] = useState(() => {
     try { return Number(localStorage.getItem('ps-latency')) || 0; } catch { return 0; }
   });
+  const stored = (key: string, fallback: number) => {
+    try { const v = localStorage.getItem(key); return v === null ? fallback : Number(v); } catch { return fallback; }
+  };
+  const [click, setClickState] = useState(() => { engine.click = stored('ps-click', 0) === 1; return engine.click; });
+  /** nombre de mesures de décompte avant une prise : 0, 1 ou 2 */
+  const [countIn, setCountInState] = useState(() => stored('ps-countin', 1));
   /** avancement du calcul de la correction de justesse, null au repos */
   const [tuning, setTuning] = useState<number | null>(null);
   /** redessine l'écran quand un nouveau calcul est disponible */
@@ -81,6 +87,8 @@ export function useStudio() {
   const restart = useCallback(async () => {
     if (ref.current && engine.state === 'playing') await engine.seek(engine.position(), ref.current);
   }, []);
+  const bpm = project?.bpm;
+  useEffect(() => { if (!taking.current) void restart(); }, [bpm]);
 
   /** Action de montage : une étape d'annulation, et la lecture reprend avec le nouvel agencement. */
   const edit = useCallback((change: (p: Project) => Project) => {
@@ -254,6 +262,15 @@ export function useStudio() {
     const current = recording.current;
     if (!current) { engine.stop(); return; }
     recording.current = null;
+    if (engine.countInLeft() > 0) {
+      engine.stop();
+      await current.rec.stop().catch(() => undefined);
+      await engine.seek(current.from, ref.current!);
+      taking.current = false;
+      setRecordState('idle');
+      setMessage('Prise annulée pendant le décompte.');
+      return;
+    }
     setRecordState('saving');
     const ctx = engine.context();
     // Latence de sortie (ce que le chanteur entend en retard) lue avant l'arrêt.
@@ -289,7 +306,7 @@ export function useStudio() {
       void ctx.resume(); // dans le geste de l'utilisateur (nécessaire sur iOS)
       await engine.prepare(ref.current!); // avant le micro : pas d'attente pendant la prise
       rec = await startRecording(ctx);
-      const when = await engine.play(ref.current!);
+      const when = await engine.play(ref.current!, countIn * 4);
       const tracks = ref.current!.tracks;
       const target = tracks.find((t) => t.id === selectedId && !t.clips.length) ?? tracks.find((t) => !t.clips.length);
       recording.current = { rec, trackId: target?.id ?? '', from, when };
@@ -301,7 +318,19 @@ export function useStudio() {
       setRecordState('idle');
       setMessage(micErrorMessage(e));
     }
-  }, [selectedId]);
+  }, [selectedId, countIn]);
+
+  const toggleClick = useCallback(() => {
+    const on = !engine.click;
+    engine.context().resume().catch(() => undefined);
+    engine.setClick(on, ref.current);
+    setClickState(on);
+    try { localStorage.setItem('ps-click', on ? '1' : '0'); } catch { /* facultatif */ }
+  }, []);
+  const changeCountIn = useCallback((bars: number) => {
+    setCountInState(bars);
+    try { localStorage.setItem('ps-countin', String(bars)); } catch { /* facultatif */ }
+  }, []);
 
   const changeLatency = useCallback((ms: number) => {
     setLatency(ms);
@@ -349,6 +378,7 @@ export function useStudio() {
     update, updateTrack, openProject, createProject, deleteProject, importFiles, record, stop,
     playPause, seek, restart, edit, undo, redo, canUndo: past.current.length > 0, canRedo: future.current.length > 0, addTrack, removeTrack, exportMix, refreshRecents,
     captureMode, latencyMs, changeLatency, tuning,
+    click, toggleClick, countIn, changeCountIn,
   };
 }
 

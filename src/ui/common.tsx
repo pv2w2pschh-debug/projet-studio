@@ -12,6 +12,7 @@ const LINE: Record<string, string> = {
   zoomIn: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5M8 11h6M11 8v6', zoomOut: 'M11 4a7 7 0 100 14 7 7 0 000-14zM16 16l5 5M8 11h6',
   cut: 'M12 3v18M5 9l3 3-3 3M19 9l-3 3 3 3', range: 'M7 4v16M17 4v16M10 12h4', copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   up: 'M12 19V5M6 11l6-6 6 6',
+  metro: 'M8 21h8l-2.500-18h-3zM12 15l6-9',
   back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', down: 'M5 9l7 7 7-7', close: 'M6 6l12 12M18 6L6 18',
 };
 

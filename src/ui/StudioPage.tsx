@@ -1,9 +1,12 @@
+import { useState } from 'react';
 import type { Studio } from '../state/useStudio';
+import { TempoSheet } from './TempoSheet';
 import { FileButton, Icon } from './common';
 import { Timeline } from './Timeline';
 
 export function StudioPage({ studio, position, go }: { studio: Studio; position: number; go: (page: string) => void }) {
   const p = studio.project!;
+  const [tempo, setTempo] = useState(false);
   return (
     <div className="page wide studio">
       <div className="page-head">
@@ -20,12 +23,14 @@ export function StudioPage({ studio, position, go }: { studio: Studio; position:
                 }}
                 onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
             </label>
+            <button className="tempo-btn" onClick={() => setTempo(true)}>Tempo</button>
             <small className="status">{studio.saved ? 'Sauvegardé' : 'Sauvegarde…'}</small>
           </div>
         </div>
         <FileButton className="square" label="Importer" disabled={studio.recordState !== 'idle'} multiple onFiles={(f) => void studio.importFiles(f)}><Icon name="upload" /></FileButton>
         <button className="square" aria-label="Exporter" title="Exporter le mixage" onClick={() => void studio.exportMix()} disabled={studio.recordState !== 'idle' || !!studio.busy || !p.tracks.some((t) => t.clips.length)}><Icon name="download" /></button>
       </div>
+      {tempo && <TempoSheet studio={studio} onClose={() => setTempo(false)} />}
       <Timeline studio={studio} position={position} />
     </div>
   );

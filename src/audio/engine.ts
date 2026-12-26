@@ -4,6 +4,7 @@ import type { PitchSettings } from '../dsp/scales';
 import type { Clip, Project, Track } from '../types';
 import { continues } from '../edit/clips';
 import { projectEnd } from '../types';
+import { Metronome } from './metronome';
 import { ensurePlaybackSession } from './session';
 import { createChain, isAudible, tailSeconds, type Chain } from './effects';
 
@@ -55,6 +56,10 @@ export class AudioEngine {
   private tuned = new Map<string, { buffer: AudioBuffer; points: PitchPoint[] }>();
   private pending = new Map<string, Promise<void>>();
   state: TransportState = 'stopped';
+  readonly metronome = new Metronome();
+  /** métronome pendant la lecture et la prise (réglage de l'appareil, pas du projet) */
+  click = false;
+  private countInUntil = 0;
   /** atténuation (dB) appliquée au dernier export pour éviter la saturation */
   lastExportReduction = 0;
 
@@ -124,6 +129,18 @@ export class AudioEngine {
     return this.context().decodeAudioData(data.slice(0));
   }
 
+  /** temps restant avant la fin du décompte (s) */
+  countInLeft(): number {
+    return this.state === 'playing' && this.ctx ? Math.max(0, this.countInUntil - this.ctx.currentTime) : 0;
+  }
+
+  /** Active ou coupe le métronome, y compris en cours de lecture. */
+  setClick(on: boolean, project: Project | null): void {
+    this.click = on;
+    this.metronome.stop();
+    if (on && project && this.ctx && this.state === 'playing') this.metronome.start(this.ctx, this.startedAt, this.offset, project.bpm, 0, true);
+  }
+
   position(): number {
     if (this.state !== 'playing' || !this.ctx) return this.offset;
     return this.offset + Math.max(0, this.ctx.currentTime - this.startedAt);
@@ -140,7 +157,7 @@ export class AudioEngine {
   }
 
   /** Démarre la lecture ; renvoie l'instant (horloge audio) du départ. */
-  async play(project: Project): Promise<number> {
+  async play(project: Project, countIn = 0): Promise<number> {
     const ctx = this.context();
     const generation = ++this.generation;
     ensurePlaybackSession();
@@ -149,8 +166,9 @@ export class AudioEngine {
     if (generation !== this.generation) return ctx.currentTime;
     this.teardown();
     this.master!.gain.value = project.masterVolume;
-    const when = ctx.currentTime + 0.06;
     const from = this.offset;
+    const when = ctx.currentTime + 0.06 + (countIn * 60) / project.bpm;
+    this.countInUntil = when;
     for (const track of project.tracks) {
       const chain = createChain(ctx, this.master!);
       chain.update(track, isAudible(track, project.tracks));
@@ -171,6 +189,7 @@ export class AudioEngine {
     }
     this.startedAt = when;
     this.state = 'playing';
+    this.metronome.start(ctx, when, from, project.bpm, countIn, this.click);
     return when;
   }
 
@@ -251,6 +270,7 @@ export class AudioEngine {
   }
 
   private teardown(): void {
+    this.metronome.stop();
     for (const s of [...this.sources.values()].flat()) {
       try { s.stop(); } catch { /* déjà arrêtée */ }
     }

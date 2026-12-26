@@ -15,7 +15,7 @@ const fromHash = () => PAGES.find((p) => p[0] === location.hash.slice(1))?.[0] ?
 export function App() {
   const studio = useStudio();
   const [page, setPage] = useState<string>(fromHash);
-  const [now, setNow] = useState({ position: 0, level: 0, playing: false });
+  const [now, setNow] = useState({ position: 0, level: 0, playing: false, count: 0 });
 
   const go = (next: string) => {
     setPage(next);
@@ -41,8 +41,8 @@ export function App() {
     const tick = () => {
       const p = studio.project;
       if (p && engine.state === 'playing' && studio.recordState === 'idle' && projectEnd(p) > 0 && engine.position() > projectEnd(p) + tailSeconds(p.tracks)) engine.stop();
-      const next = { position: engine.position(), level: engine.level(), playing: engine.state === 'playing' };
-      setNow((old) => (old.position === next.position && old.level === next.level && old.playing === next.playing ? old : next));
+      const next = { position: engine.position(), level: engine.level(), playing: engine.state === 'playing', count: Math.ceil((engine.countInLeft() * (p?.bpm ?? 90)) / 60) };
+      setNow((old) => (old.position === next.position && old.level === next.level && old.playing === next.playing && old.count === next.count ? old : next));
       frame = requestAnimationFrame(tick);
     };
     tick();
@@ -113,10 +113,11 @@ export function App() {
             onClick={() => { if (recording) void studio.stop(); else void studio.record(); }}>
             <span />
           </button>
+          <button className={`round ${studio.click ? 'on' : ''}`} aria-label="Métronome" aria-pressed={studio.click} title="Métronome" onClick={studio.toggleClick}><Icon name="metro" /></button>
           <div className="time">
             <strong>{clock(now.position)}</strong>
             <div className={`vu ${now.level >= 0.99 ? 'clip-warn' : ''}`} title="Niveau de sortie (rouge : saturation)"><b style={{ width: `${Math.sqrt(now.level) * 100}%` }} /></div>
-            <small>{recording ? 'Enregistrement…' : studio.recordState === 'starting' ? 'Micro…' : `${studio.project.bpm} BPM`}</small>
+            <small>{recording && now.count > 0 ? `Décompte : ${now.count}` : recording ? 'Enregistrement…' : studio.recordState === 'starting' ? 'Micro…' : `${studio.project.bpm} BPM`}</small>
           </div>
         </footer>
       )}

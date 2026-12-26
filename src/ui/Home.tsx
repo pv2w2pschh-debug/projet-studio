@@ -51,7 +51,7 @@ export function Home({ studio, go }: { studio: Studio; go: (page: string) => voi
       )}
 
       <FileButton className="import-card" onFiles={async (f) => {
-        await studio.createProject(f[0].name.replace(/\.[^.]+$/, ''));
+        if (!(await studio.createProject(f[0].name.replace(/\.[^.]+$/, '')))) return;
         await studio.importFiles(f, true);
         go('studio');
       }}>

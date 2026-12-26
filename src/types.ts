@@ -49,6 +49,8 @@ export interface Project {
   createdAt: number;
   updatedAt: number;
   masterVolume: number;
+  /** numéro de version enregistrée (absent des projets créés avant la 1.0) */
+  rev?: number;
   limiter?: LimiterSettings;
   tracks: Track[];
   /** tous les audios du projet, y compris ceux qu'un « annuler » peut encore faire revenir */

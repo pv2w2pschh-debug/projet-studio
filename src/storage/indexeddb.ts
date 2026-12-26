@@ -1,70 +1,160 @@
 import { assetIds, migrate, type Project } from '../types';
-import type { ProjectRepository } from './repository';
+import { SaveConflict, type ProjectRepository } from './repository';
 
 type Store = 'projects' | 'assets';
 interface StoredAsset { data: ArrayBuffer; type: string }
 
 const memory: Record<Store, Map<string, unknown>> = { projects: new Map(), assets: new Map() };
-let available = true;
-let opening: Promise<IDBDatabase | null> | null = null;
+/** vrai seulement si IndexedDB n'a jamais pu s'ouvrir (navigation bloquée) */
+let memoryOnly = false;
+let everOpened = false;
+let opening: Promise<IDBDatabase> | null = null;
 
-function open(): Promise<IDBDatabase | null> {
-  opening ??= new Promise((resolve) => {
-    const fail = () => { available = false; resolve(null); };
+function connect(): Promise<IDBDatabase> {
+  if (opening) return opening;
+  const attempt: Promise<IDBDatabase> = new Promise((resolve, reject) => {
+    const request = indexedDB.open('project-studio', 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('projects');
+      request.result.createObjectStore('assets');
+    };
+    request.onsuccess = () => {
+      const db = request.result;
+      // fermée par le navigateur (iOS en arrière-plan) ou par une mise à jour : on rouvrira
+      const forget = () => { if (opening === attempt) opening = null; };
+      db.onclose = forget;
+      db.onversionchange = () => { db.close(); forget(); };
+      everOpened = true;
+      resolve(db);
+    };
+    request.onerror = () => reject(request.error);
+  });
+  attempt.catch(() => { if (opening === attempt) opening = null; });
+  opening = attempt;
+  return attempt;
+}
+
+/** null : pas de stockage durable sur ce navigateur, on reste en mémoire. */
+async function database(): Promise<IDBDatabase | null> {
+  if (memoryOnly) return null;
+  let failure: unknown;
+  for (let i = 0; i < 3; i++) {
+    try { return await connect(); } catch (e) { failure = e; }
+  }
+  // une base déjà ouverte qui ne répond plus n'est pas remplacée en silence par la mémoire
+  if (everOpened) throw failure;
+  memoryOnly = true;
+  return null;
+}
+
+/** erreurs d'une connexion perdue : elles valent une réouverture (pas un stockage plein) */
+const LOST = ['InvalidStateError', 'UnknownError', 'TransactionInactiveError', 'AbortError'];
+
+/** Exécute une transaction ; rouvre la base et recommence une fois si la connexion est perdue. */
+async function transact<T>(stores: Store[], mode: IDBTransactionMode,
+  op: (tx: IDBTransaction, fail: (e: Error) => void) => () => T): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const db = (await database())!;
+    const connection = opening;
     try {
-      const request = indexedDB.open('project-studio', 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore('projects');
-        request.result.createObjectStore('assets');
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = fail;
-    } catch { fail(); }
-  });
-  return opening;
+      return await new Promise<T>((resolve, reject) => {
+        const tx = db.transaction(stores, mode);
+        let failure: Error | null = null;
+        const result = op(tx, (e) => { failure = e; tx.abort(); });
+        tx.oncomplete = () => resolve(result());
+        tx.onabort = () => reject(failure ?? tx.error ?? new DOMException('transaction interrompue', 'AbortError'));
+      });
+    } catch (e) {
+      if (attempt > 0 || !LOST.includes((e as Error).name)) throw e;
+      if (opening === connection) opening = null;
+      try { db.close(); } catch { /* déjà fermée */ }
+    }
+  }
 }
 
-async function run<T>(store: Store, mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
-  const db = (await open())!;
-  return new Promise<T>((resolve, reject) => {
-    const tx = db.transaction(store, mode);
-    const request = op(tx.objectStore(store));
-    tx.oncomplete = () => resolve(request.result);
-    tx.onerror = tx.onabort = () => reject(tx.error);
-  });
-}
+const one = <T>(store: Store, mode: IDBTransactionMode, op: (s: IDBObjectStore) => IDBRequest<T>) =>
+  transact<T>([store], mode, (tx) => { const request = op(tx.objectStore(store)); return () => request.result; });
 
-async function put(store: Store, key: string, value: unknown) {
-  if (await open()) await run(store, 'readwrite', (s) => s.put(value, key));
-  else memory[store].set(key, value);
-}
 async function read<T>(store: Store, key: string): Promise<T | undefined> {
-  return (await open()) ? run(store, 'readonly', (s) => s.get(key)) : (memory[store].get(key) as T | undefined);
+  return (await database()) ? one(store, 'readonly', (s) => s.get(key)) : (memory[store].get(key) as T | undefined);
 }
 async function drop(store: Store, key: string) {
-  if (await open()) await run(store, 'readwrite', (s) => s.delete(key));
+  if (await database()) await one(store, 'readwrite', (s) => s.delete(key));
   else memory[store].delete(key);
 }
 
+/** La version attendue est vérifiée dans la transaction d'écriture : aucun onglet ne passe entre les deux. */
+function check(stored: Project | undefined, base: number | null): void {
+  if (base === null) return;
+  if (!stored) throw new SaveConflict('deleted');
+  if ((stored.rev ?? 0) !== base) throw new SaveConflict('changed');
+}
+
+const unused = (ids: string[], projects: Project[]) => {
+  const used = new Set(projects.map(migrate).flatMap(assetIds));
+  return ids.filter((id) => !used.has(id));
+};
+
 export const localRepository: ProjectRepository = {
   async list() {
-    const all = (await open())
-      ? await run<Project[]>('projects', 'readonly', (s) => s.getAll())
+    const all = (await database())
+      ? await one<Project[]>('projects', 'readonly', (s) => s.getAll())
       : ([...memory.projects.values()] as Project[]);
     return all.map(migrate).sort((a, b) => b.updatedAt - a.updatedAt);
   },
   get: async (id) => { const p = await read<Project>('projects', id); return p && migrate(p); },
-  save: (p) => put('projects', p.id, p),
+  async save(p, base) {
+    const rev = (base ?? 0) + 1;
+    if (!(await database())) {
+      check(memory.projects.get(p.id) as Project | undefined, base);
+      memory.projects.set(p.id, { ...p, rev });
+      return rev;
+    }
+    await transact(['projects'], 'readwrite', (tx, fail) => {
+      const store = tx.objectStore('projects');
+      const current = store.get(p.id);
+      current.onsuccess = () => {
+        try { check(current.result as Project | undefined, base); store.put({ ...p, rev }, p.id); }
+        catch (e) { fail(e as Error); }
+      };
+      return () => undefined;
+    });
+    return rev;
+  },
+  async revision(id) {
+    const p = await read<Project>('projects', id);
+    return p ? p.rev ?? 0 : null;
+  },
   async remove(p) {
-    for (const id of new Set([...(p.assets ?? []), ...assetIds(p)])) await drop('assets', id);
     await drop('projects', p.id);
+    await this.removeUnused([...new Set([...(p.assets ?? []), ...assetIds(p)])]);
+  },
+  async removeUnused(ids) {
+    if (!(await database())) {
+      for (const id of unused(ids, [...memory.projects.values()] as Project[])) memory.assets.delete(id);
+      return;
+    }
+    await transact(['projects', 'assets'], 'readwrite', (tx) => {
+      const projects = tx.objectStore('projects').getAll();
+      projects.onsuccess = () => {
+        for (const id of unused(ids, projects.result as Project[])) tx.objectStore('assets').delete(id);
+      };
+      return () => undefined;
+    });
   },
   // ArrayBuffer plutôt que Blob : plus fiable sur certains Safari.
-  async saveAsset(id, blob) { await put('assets', id, { data: await blob.arrayBuffer(), type: blob.type }); },
+  async saveAsset(id, blob) {
+    const value = { data: await blob.arrayBuffer(), type: blob.type };
+    if (await database()) await one('assets', 'readwrite', (s) => s.put(value, id));
+    else memory.assets.set(id, value);
+  },
   async getAsset(id) {
     const a = await read<StoredAsset>('assets', id);
     return a && new Blob([a.data], { type: a.type });
   },
+  async hasAsset(id) {
+    return (await database()) ? (await one('assets', 'readonly', (s) => s.count(id))) > 0 : memory.assets.has(id);
+  },
   removeAsset: (id) => drop('assets', id),
-  persistent: () => available,
+  persistent: () => !memoryOnly,
 };

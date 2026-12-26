@@ -8,7 +8,8 @@ import type { ScaleId } from '../dsp/scales';
 import { stopMonitor } from '../audio/monitor';
 import { micErrorMessage, startRecording, type CaptureMode, type Recording } from '../audio/recorder';
 import { saveMix } from '../platform';
-import { repository } from '../storage';
+import { repository, SaveConflict } from '../storage';
+import { closeProjectLock, holdProjectLock, openElsewhere } from '../storage/lock';
 import { assetIds, newProject, newTrack, uid, type Project, type Track } from '../types';
 
 export type RecordState = 'idle' | 'starting' | 'recording' | 'saving';
@@ -22,6 +23,8 @@ export function useStudio() {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState('');
   const [saved, setSaved] = useState(true);
+  /** la dernière tentative de sauvegarde n'a pas abouti */
+  const [saveFailed, setSaveFailed] = useState(false);
   const [captureMode, setCaptureMode] = useState<CaptureMode | ''>('');
   const [latencyMs, setLatency] = useState(() => {
     try { return Number(localStorage.getItem('ps-latency')) || 0; } catch { return 0; }
@@ -42,33 +45,124 @@ export function useStudio() {
   const recording = useRef<{ rec: Recording; trackId: string; from: number; when: number } | null>(null);
   const timer = useRef<number>();
   const loading = useRef(0);
+  const unwatch = useRef<() => void>();
+  const interrupted = useRef(false);
   /** historique pour annuler / rétablir (le projet est immuable : on garde des références) */
   const past = useRef<Project[]>([]);
   const future = useRef<Project[]>([]);
   const lastChange = useRef(0);
 
-  const persist = useCallback(async () => {
-    window.clearTimeout(timer.current);
-    if (!ref.current) return;
-    try {
-      await repository.save(ref.current);
-      setSaved(true);
-    } catch {
-      setMessage('Sauvegarde impossible : l’espace de stockage est peut-être plein.');
-    }
+  /** version stockée sur laquelle s'appuie le projet affiché (null : pas encore enregistré) */
+  const baseRev = useRef<number | null>(null);
+  /** modifications pas encore enregistrées : un onglet sans modification n'écrit jamais */
+  const dirty = useRef(false);
+  const changes = useRef(0);
+  /** les sauvegardes passent une par une */
+  const queue = useRef<Promise<boolean>>(Promise.resolve(true));
+  /** fichiers d'origine gardés tant que leur écriture a échoué */
+  const unwritten = useRef(new Map<string, Blob>());
+  const retry = useRef<number>();
+  const failing = useRef(false);
+  const flushRef = useRef<() => Promise<boolean>>(async () => true);
+
+  const status = useCallback((ok: boolean) => {
+    setSaved(ok);
+    setSaveFailed(!ok);
   }, []);
 
-  const commit = useCallback((next: Project | null, dirty = true) => {
+  /** Écrit les audios manquants. `waiting` : à réessayer ; `lost` : introuvables partout. */
+  const storeAudio = useCallback(async (p: Project) => {
+    let waiting = 0;
+    let lost = 0;
+    for (const id of assetIds(p)) {
+      if (!(await repository.hasAsset(id))) {
+        const buffer = engine.buffers.get(id);
+        const blob = unwritten.current.get(id) ?? (buffer && encodeWav(buffer));
+        if (!blob) { lost++; continue; }
+        try { await repository.saveAsset(id, blob); }
+        catch { waiting++; continue; }
+      }
+      unwritten.current.delete(id);
+    }
+    return { waiting, lost };
+  }, []);
+
+  /** Ne jamais écraser une version plus récente : les changements d'ici deviennent une copie. */
+  const keepAsCopy = useCallback(async (reason: 'changed' | 'deleted') => {
+    const current = ref.current!;
+    const copy: Project = { ...current, id: uid(), name: `${current.name} (copie récupérée)`, createdAt: Date.now(), updatedAt: Date.now() };
+    const rename = (p: Project) => ({ ...p, id: copy.id, name: copy.name });
+    past.current = past.current.map(rename);
+    future.current = future.current.map(rename);
+    ref.current = copy;
+    setProject(copy);
+    baseRev.current = null;
+    await closeProjectLock();
+    holdProjectLock(copy.id);
+    try { localStorage.setItem('ps-last', copy.id); } catch { /* facultatif */ }
+    setMessage(`Ce projet a été ${reason === 'deleted' ? 'supprimé' : 'modifié'} dans un autre onglet. Vos changements sont dans « ${copy.name} ».`);
+  }, []);
+
+  /** vrai si rien ne risque d'être perdu en changeant de projet */
+  const save = useCallback(async (): Promise<boolean> => {
+    window.clearTimeout(timer.current);
+    window.clearTimeout(retry.current);
+    if (!ref.current || !dirty.current) return true;
+    const again = () => { retry.current = window.setTimeout(() => void flushRef.current(), 8000); };
+    const fail = (text: string) => {
+      status(false);
+      if (!failing.current) setMessage(text);
+      failing.current = true;
+      again();
+      return false;
+    };
+    try {
+      let n = changes.current;
+      let p = ref.current;
+      // la fiche d'abord (rapide, même si la page se ferme), puis la vérification des audios
+      try {
+        const rev = await repository.save(p, baseRev.current);
+        // le projet a pu être fermé, supprimé ou remplacé pendant l'écriture
+        if (ref.current?.id !== p.id) return true;
+        baseRev.current = rev;
+      } catch (e) {
+        if (!(e instanceof SaveConflict) || ref.current?.id !== p.id) throw e;
+        await keepAsCopy(e.reason);
+        p = ref.current!;
+        n = changes.current;
+        baseRev.current = await repository.save(p, null);
+        void repository.list().then(setRecents, () => undefined);
+      }
+      const audio = await storeAudio(p);
+      if (ref.current?.id !== p.id) return true;
+      if (audio.waiting) return fail('Audio non sauvegardé (stockage plein ?). Libérez de l’espace ou exportez en WAV avant de fermer.');
+      failing.current = false;
+      if (changes.current === n) {
+        dirty.current = false;
+        // en mémoire seulement, ou audio introuvable : ce n'est pas « sauvegardé »
+        status(repository.persistent() && !audio.lost);
+      }
+      return true;
+    } catch {
+      return fail('Sauvegarde impossible : l’espace de stockage est peut-être plein. Ne fermez pas la page.');
+    }
+  }, [keepAsCopy, status, storeAudio]);
+
+  const persist = useCallback(() => (queue.current = queue.current.then(save, save)), [save]);
+  flushRef.current = persist;
+
+  const commit = useCallback((next: Project | null, isChange = true) => {
     ref.current = next;
     setProject(next);
     if (next) engine.sync(next);
-    if (dirty && next) {
+    if (isChange && next) {
+      dirty.current = true;
+      changes.current++;
       setSaved(false);
       window.clearTimeout(timer.current);
       timer.current = window.setTimeout(() => void persist(), 500);
     }
   }, [persist]);
-
   /**
    * `step` : « nouveau » pour une action de montage (toujours une étape d'annulation),
    * sinon les changements rapprochés (curseur que l'on glisse) forment une seule étape.
@@ -131,11 +225,14 @@ export function useStudio() {
   useEffect(() => {
     const flush = () => { if (document.visibilityState === 'hidden') void persist(); };
     const leave = () => void persist();
+    const warn = (e: BeforeUnloadEvent) => { if (failing.current) e.preventDefault(); };
     document.addEventListener('visibilitychange', flush);
     window.addEventListener('pagehide', leave);
+    window.addEventListener('beforeunload', warn);
     return () => {
       document.removeEventListener('visibilitychange', flush);
       window.removeEventListener('pagehide', leave);
+      window.removeEventListener('beforeunload', warn);
     };
   }, [persist]);
 
@@ -164,8 +261,13 @@ export function useStudio() {
 
   const openProject = useCallback(async (id: string): Promise<boolean> => {
     if (taking.current) return false;
+    if (!(await persist()) && ref.current) {
+      if (ref.current.id === id) return true;
+      setMessage('Le projet actuel n’est pas encore sauvegardé : impossible d’en ouvrir un autre.');
+      return false;
+    }
     const token = ++loading.current;
-    await persist();
+    const before = changes.current;
     engine.stop();
     const p = await repository.get(id).catch(() => undefined);
     if (!p || token !== loading.current) return false;
@@ -173,9 +275,14 @@ export function useStudio() {
     past.current = [];
     future.current = [];
     // l'historique repart de zéro : les audios qui ne servent plus peuvent être effacés
+    // sauf si le projet est ouvert dans un autre onglet, qui peut encore les rétablir
     const used = assetIds(p);
-    for (const id of p.assets ?? []) if (!used.includes(id)) await repository.removeAsset(id).catch(() => undefined);
-    p.assets = used;
+    await closeProjectLock();
+    if (!(await openElsewhere(p.id))) {
+      await repository.removeUnused((p.assets ?? []).filter((id) => !used.includes(id))).catch(() => undefined);
+      p.assets = used;
+    }
+    holdProjectLock(p.id);
     let missing = 0;
     for (const assetId of used) {
       if (engine.buffers.has(assetId)) continue;
@@ -185,24 +292,64 @@ export function useStudio() {
         engine.buffers.set(assetId, await engine.decode(await blob.arrayBuffer()));
       } catch { missing++; }
     }
+    await queue.current;
+    if (token !== loading.current) return false;
+    if (taking.current || changes.current !== before) {
+      // modifié ou en prise pendant le chargement : on ne remplace pas ce qui est à l'écran
+      if (taking.current || ref.current?.id === p.id || !(await persist())) { setBusy(''); return false; }
+    }
     setBusy('');
     commit(p, false);
-    setSaved(true);
+    baseRev.current = p.rev ?? 0;
+    dirty.current = false;
+    failing.current = false;
+    unwritten.current.clear();
+    status(repository.persistent() && !missing);
     setSelected(p.tracks[0]?.id ?? '');
     setMessage(missing ? `${missing} fichier(s) audio introuvable(s) dans ce navigateur.` : '');
     try { localStorage.setItem('ps-last', p.id); } catch { /* facultatif */ }
     return true;
-  }, [commit, persist]);
+  }, [commit, persist, status]);
 
-  const createProject = useCallback(async (name?: string) => {
-    if (taking.current) return;
-    await persist();
+  // Retour sur un onglet : s'il n'a rien à enregistrer, il reprend la version la plus récente.
+  useEffect(() => {
+    const refresh = async () => {
+      const p = ref.current;
+      if (document.visibilityState !== 'visible' || !p || dirty.current || taking.current) return;
+      await queue.current;
+      const rev = await repository.revision(p.id).catch(() => undefined);
+      if (rev === undefined || ref.current?.id !== p.id || dirty.current || taking.current || rev === baseRev.current) return;
+      if (rev === null) {
+        engine.stop();
+        commit(null, false);
+        await closeProjectLock();
+        setMessage('Ce projet a été supprimé dans un autre onglet.');
+      } else if (await openProject(p.id)) setMessage('Projet mis à jour depuis un autre onglet.');
+      await refreshRecents();
+    };
+    const check = () => void refresh();
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('focus', check);
+    return () => {
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('focus', check);
+    };
+  }, [commit, openProject, refreshRecents]);
+
+  /** faux si le projet n'a pas pu être créé : on n'y importe alors rien */
+  const createProject = useCallback(async (name?: string): Promise<boolean> => {
+    if (taking.current) return false;
+    if (!(await persist()) && ref.current) {
+      setMessage('Le projet actuel n’est pas encore sauvegardé : impossible d’en créer un autre.');
+      return false;
+    }
     void navigator.storage?.persist?.().catch(() => false);
     const p = newProject(name || `Projet ${new Date().toLocaleDateString('fr-FR')}`);
-    try { await repository.save(p); }
-    catch { setMessage('Impossible de créer le projet : stockage plein ou bloqué.'); return; }
-    await openProject(p.id);
+    try { await repository.save(p, null); }
+    catch { setMessage('Impossible de créer le projet : stockage plein ou bloqué.'); return false; }
+    const opened = await openProject(p.id);
     await refreshRecents();
+    return opened;
   }, [openProject, persist, refreshRecents]);
 
   const deleteProject = useCallback(async (p: Project) => {
@@ -211,6 +358,11 @@ export function useStudio() {
       window.clearTimeout(timer.current);
       engine.stop();
       commit(null, false);
+      dirty.current = false;
+      failing.current = false;
+      window.clearTimeout(retry.current);
+      await queue.current;
+      await closeProjectLock();
     }
     await repository.remove(p);
     await refreshRecents();
@@ -222,7 +374,11 @@ export function useStudio() {
     const assetId = uid();
     engine.buffers.set(assetId, buffer);
     try { await repository.saveAsset(assetId, blob); }
-    catch { setMessage('Audio chargé, mais non sauvegardé (stockage plein ?).'); }
+    catch {
+      unwritten.current.set(assetId, blob);
+      setSaveFailed(true);
+      setSaved(false);
+    }
     const trim = Math.min(opts.trim ?? 0, Math.max(0, buffer.duration - 0.05));
     const clip = { id: uid(), assetId, start: opts.start ?? 0, trim, duration: buffer.duration - trim };
     let id = '';
@@ -242,14 +398,14 @@ export function useStudio() {
   const importFiles = useCallback(async (files: FileList | File[], asInstrumental = false) => {
     if (taking.current) { setMessage('Terminez la prise avant d’importer.'); return; }
     const list = Array.from(files);
-    if (!ref.current) await createProject(list[0]?.name.replace(/\.[^.]+$/, ''));
-    const projectId = ref.current?.id;
+    if (!ref.current && !(await createProject(list[0]?.name.replace(/\.[^.]+$/, '')))) return;
+    const opened = loading.current;
     const failed: string[] = [];
     for (const file of list) {
       setBusy(`Import de ${file.name}…`);
       try {
         const buffer = await engine.decode(await file.arrayBuffer());
-        if (ref.current?.id !== projectId) break;
+        if (!ref.current || loading.current !== opened) break;
         const name = asInstrumental ? 'Instrumental' : file.name.replace(/\.[^.]+$/, '').slice(0, 40);
         await addAudio(file, buffer, name);
       } catch { failed.push(file.name); }
@@ -266,13 +422,16 @@ export function useStudio() {
     const current = recording.current;
     if (!current) { engine.stop(); return; }
     recording.current = null;
+    unwatch.current?.();
+    const cut = interrupted.current;
+    interrupted.current = false;
     if (engine.countInLeft() > 0) {
       engine.stop();
       await current.rec.stop().catch(() => undefined);
       await engine.seek(current.from, ref.current!);
       taking.current = false;
       setRecordState('idle');
-      setMessage('Prise annulée pendant le décompte.');
+      setMessage(cut ? 'Enregistrement interrompu pendant le décompte : aucune prise.' : 'Prise annulée pendant le décompte.');
       return;
     }
     setRecordState('saving');
@@ -288,12 +447,17 @@ export function useStudio() {
         start: current.from + Math.max(0, -offset), trim: Math.max(0, offset), trackId: current.trackId,
       });
       setCaptureMode(current.rec.mode);
+      if (cut) setMessage('Enregistrement interrompu : la prise est conservée jusqu’à l’interruption.');
+      // écrite tout de suite : le navigateur peut suspendre la page
+      await persist();
     } catch {
-      setMessage('La prise est vide ou illisible. Réessayez.');
+      setMessage(cut ? 'Enregistrement interrompu : rien n’a pu être récupéré.' : 'La prise est vide ou illisible. Réessayez.');
     }
     taking.current = false;
     setRecordState('idle');
-  }, [addAudio, latencyMs]);
+  }, [addAudio, latencyMs, persist]);
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
 
   const record = useCallback(async () => {
     const p = ref.current;
@@ -315,6 +479,8 @@ export function useStudio() {
       const target = tracks.find((t) => t.id === selectedId && (!t.clips.length || t.adlib)) ?? tracks.find((t) => !t.clips.length);
       recording.current = { rec, trackId: target?.id ?? '', from, when };
       setRecordState('recording');
+      interrupted.current = false;
+      unwatch.current = rec.watch?.(() => { interrupted.current = true; void stopRef.current(); });
     } catch (e) {
       void rec?.stop().catch(() => undefined);
       engine.stop();
@@ -378,6 +544,7 @@ export function useStudio() {
     if (!project || !source?.clips.length || taking.current || !specs.length) return;
     const total = source.clips.reduce((n, c) => n + c.duration, 0);
     if (total > 300) { setMessage('Voix trop longue : découpez-la (5 minutes au maximum par piste).'); return; }
+    const opened = loading.current;
     taking.current = true; // bloque enregistrement et montage pendant le calcul
     engine.stop();
     try {
@@ -400,7 +567,7 @@ export function useStudio() {
         }
         tracks.push(track);
       }
-      if (ref.current?.id === project.id) {
+      if (ref.current && loading.current === opened) {
         update((p) => ({ ...p, tracks: [...p.tracks, ...tracks] }), 'new');
         setMessage(`${tracks.length} voix ajoutée${tracks.length > 1 ? 's' : ''}.`);
       }
@@ -425,7 +592,7 @@ export function useStudio() {
   }, []);
 
   return {
-    project, recents, selectedId, setSelected, recordState, message, setMessage, busy, saved,
+    project, recents, selectedId, setSelected, recordState, message, setMessage, busy, saved, saveFailed,
     update, updateTrack, openProject, createProject, deleteProject, importFiles, record, stop,
     playPause, seek, restart, edit, undo, redo, canUndo: past.current.length > 0, canRedo: future.current.length > 0, addTrack, removeTrack, exportMix, refreshRecents,
     captureMode, latencyMs, changeLatency, tuning,

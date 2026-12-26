@@ -1,10 +1,24 @@
 import type { Project } from '../types';
 
+/** Le projet a été modifié ou supprimé ailleurs (autre onglet) depuis son chargement. */
+export class SaveConflict extends Error {
+  constructor(readonly reason: 'changed' | 'deleted') { super(reason); this.name = 'SaveConflict'; }
+}
+
 /** Contrat de persistance : IndexedDB aujourd'hui, Supabase plus tard. */
 export interface ProjectRepository {
   list(): Promise<Project[]>;
   get(id: string): Promise<Project | undefined>;
-  save(project: Project): Promise<void>;
+  /**
+   * Enregistre seulement si la version stockée est toujours `base` (null : nouveau projet).
+   * Renvoie la nouvelle version, ou lève SaveConflict sans rien écrire.
+   */
+  save(project: Project, base: number | null): Promise<number>;
+  /** version stockée, null si le projet n'existe plus */
+  revision(id: string): Promise<number | null>;
+  hasAsset(id: string): Promise<boolean>;
+  /** efface ceux de ces audios qu'aucun projet n'utilise */
+  removeUnused(ids: string[]): Promise<void>;
   remove(project: Project): Promise<void>;
   saveAsset(id: string, blob: Blob): Promise<void>;
   getAsset(id: string): Promise<Blob | undefined>;

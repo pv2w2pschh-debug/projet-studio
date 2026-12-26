@@ -1,4 +1,5 @@
 import { usePlaybackSession, useRecordingSession } from './session';
+import { watchInterruption } from './interruption';
 import { encodeWav } from './wav';
 
 /**
@@ -17,6 +18,10 @@ export interface Recording {
   inputLatency: number;
   mode: CaptureMode;
   stop(): Promise<Take>;
+  /** instant (performance.now) des derniers échantillons reçus (capture précise) */
+  heardAt?(): number;
+  /** prévient si la prise est interrompue ; renvoie la fonction qui arrête la surveillance */
+  watch?(onInterrupt: () => void): () => void;
 }
 
 export function micErrorMessage(error: unknown): string {
@@ -47,10 +52,12 @@ function preciseCapture(ctx: AudioContext, stream: MediaStream, release: () => v
   silent.gain.value = 0;
   const chunks: Float32Array[] = [];
   let ended: () => void = () => {};
+  let heard = 0; // 0 tant qu'aucun échantillon n'est arrivé
   const recording: Recording = {
     startedAt: ctx.currentTime,
     inputLatency,
     mode: 'précise',
+    heardAt: () => heard,
     async stop() {
       await new Promise<void>((resolve) => {
         ended = resolve;
@@ -74,6 +81,7 @@ function preciseCapture(ctx: AudioContext, stream: MediaStream, release: () => v
     if (e.data.end) return ended();
     if (!chunks.length) recording.startedAt = e.data.first / ctx.sampleRate;
     chunks.push(e.data.data);
+    heard = performance.now();
   };
   source.connect(node).connect(silent).connect(ctx.destination);
   return recording;
@@ -97,7 +105,8 @@ async function standardCapture(ctx: AudioContext, stream: MediaStream, release: 
     async stop() {
       await new Promise<void>((resolve) => {
         if (recorder.state === 'inactive') return resolve();
-        recorder.onstop = () => resolve();
+        const timeout = setTimeout(resolve, 3000); // après une interruption, « stop » peut ne jamais venir
+        recorder.onstop = () => { clearTimeout(timeout); resolve(); };
         recorder.stop();
       });
       release();
@@ -114,6 +123,7 @@ function withBackup(precise: Recording, backup: Recording | null, release: () =>
     startedAt: precise.startedAt,
     inputLatency: precise.inputLatency,
     mode: 'précise',
+    heardAt: precise.heardAt,
     async stop() {
       // les deux sont arrêtées avant de libérer le micro
       const spare = backup?.stop().catch(() => null);
@@ -157,6 +167,10 @@ export async function startRecording(ctx: AudioContext): Promise<Recording> {
     usePlaybackSession();
   };
   const keep = () => {};
+  const watched = (rec: Recording): Recording => {
+    rec.watch = (onInterrupt) => watchInterruption(ctx, stream, rec.heardAt, onInterrupt);
+    return rec;
+  };
   try {
     await ctx.resume();
     const settings = stream.getAudioTracks()[0]?.getSettings() as { latency?: number } | undefined;
@@ -164,12 +178,12 @@ export async function startRecording(ctx: AudioContext): Promise<Recording> {
     if (await loadWorklet(ctx)) {
       const backup = await standardCapture(ctx, stream, keep, inputLatency).catch(() => null);
       try {
-        return withBackup(preciseCapture(ctx, stream, keep, inputLatency), backup, release);
+        return watched(withBackup(preciseCapture(ctx, stream, keep, inputLatency), backup, release));
       } catch {
         await backup?.stop().catch(() => null);
       }
     }
-    return await standardCapture(ctx, stream, release, inputLatency);
+    return watched(await standardCapture(ctx, stream, release, inputLatency));
   } catch (e) {
     release();
     throw e;

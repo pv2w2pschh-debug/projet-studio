@@ -24,7 +24,7 @@ export function StudioPage({ studio, position, go }: { studio: Studio; position:
                 onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
             </label>
             <button className="tempo-btn" onClick={() => setTempo(true)}>Tempo</button>
-            <small className="status">{studio.saved ? 'Sauvegardé' : 'Sauvegarde…'}</small>
+            <small className="status">{studio.saved ? 'Sauvegardé' : studio.saveFailed ? 'Non sauvegardé' : 'Sauvegarde…'}</small>
           </div>
         </div>
         <FileButton className="square" label="Importer" disabled={studio.recordState !== 'idle'} multiple onFiles={(f) => void studio.importFiles(f)}><Icon name="upload" /></FileButton>

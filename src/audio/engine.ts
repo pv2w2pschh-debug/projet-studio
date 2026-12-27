@@ -1,3 +1,4 @@
+import { within } from '../within';
 import type { PitchPoint } from '../dsp/corrector';
 import { correctSignal } from '../dsp/offline';
 import type { PitchSettings } from '../dsp/scales';
@@ -77,6 +78,30 @@ export class AudioEngine {
       this.meter.connect(this.ctx.destination);
     }
     return this.ctx;
+  }
+
+  /** Relance le moteur ; s'il ne répond pas (bloqué par iOS), il sera recréé à la prochaine action. */
+  async wake(): Promise<void> {
+    try { await within(this.context().resume(), 4000); }
+    catch (e) { this.reset(); throw e; }
+  }
+
+  /** Abandonne le moteur audio. Les sons décodés restent utilisables. */
+  reset(): void {
+    this.stop();
+    const old = this.ctx;
+    this.ctx = null;
+    this.master = null;
+    this.meter = null;
+    this.limiter = null;
+    this.limiterModule = null;
+    void old?.close().catch(() => undefined);
+  }
+
+  /** Page en arrière-plan sur téléphone : libère l'audio pour les autres onglets. */
+  rest(): void {
+    this.pause();
+    if (this.ctx?.state === 'running') void this.ctx.suspend().catch(() => undefined);
   }
 
   output(): AudioNode {
@@ -220,7 +245,7 @@ export class AudioEngine {
     const ctx = this.context();
     const generation = ++this.generation;
     ensurePlaybackSession();
-    await ctx.resume();
+    await this.wake();
     await this.prepare(project);
     await this.routeLimiter(project);
     if (generation !== this.generation) return ctx.currentTime;

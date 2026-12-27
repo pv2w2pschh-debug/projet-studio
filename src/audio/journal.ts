@@ -3,6 +3,7 @@
  * dès qu'on la quitte : ce qui est déjà écrit est retrouvé au retour.
  */
 import { repository } from '../storage';
+import { within } from '../within';
 import type { TakeChunk, TakeInfo } from '../storage/repository';
 
 export type Captured = { pcm: Float32Array } | { media: Blob };
@@ -73,15 +74,4 @@ export async function readTake(ctx: AudioContext, info: TakeInfo): Promise<{ buf
   if (!media.length) return null;
   const blob = new Blob(media.map((c) => c.data), { type: media[0].type });
   return { buffer: await within(ctx.decodeAudioData(await blob.arrayBuffer()), 8000), blob };
-}
-
-/** Un appel audio d'iOS peut ne jamais répondre après une interruption : on n'attend pas sans fin. */
-export function within<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('délai dépassé')), ms);
-    promise.then(
-      (v) => { clearTimeout(timer); resolve(v); },
-      (e) => { clearTimeout(timer); reject(e); },
-    );
-  });
 }

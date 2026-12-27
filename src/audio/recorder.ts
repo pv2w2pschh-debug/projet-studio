@@ -1,6 +1,7 @@
 import { usePlaybackSession, useRecordingSession } from './session';
 import { watchInterruption } from './interruption';
-import { within, type Captured } from './journal';
+import { within } from '../within';
+import type { Captured } from './journal';
 import { encodeWav } from './wav';
 
 /**
@@ -29,6 +30,8 @@ export interface Recording {
 
 export function micErrorMessage(error: unknown): string {
   const name = (error as DOMException)?.name;
+  if (name === 'TimeoutError')
+    return 'Le micro ou l’audio ne répond pas. Fermez l’autre onglet s’il les utilise, puis touchez de nouveau « Enregistrer ».';
   if (name === 'NotAllowedError' || name === 'SecurityError')
     return 'Accès au micro refusé ou indisponible ici. Autorisez le micro dans le navigateur, ou enregistrez avec le dictaphone puis utilisez « Importer ».';
   if (name === 'NotFoundError') return 'Aucun microphone détecté.';
@@ -177,9 +180,10 @@ export async function startRecording(ctx: AudioContext): Promise<Recording> {
   let stream: MediaStream;
   try {
     // Traitements « appel vocal » désactivés pour préserver la voix chantée.
-    stream = await navigator.mediaDevices.getUserMedia({
+    // assez long pour répondre à la demande d'autorisation ; un micro qui arrive après est refermé
+    stream = await within(navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    });
+    }), 30000, (late) => late.getTracks().forEach((t) => t.stop()));
   } catch (e) {
     usePlaybackSession();
     throw e;
@@ -194,10 +198,10 @@ export async function startRecording(ctx: AudioContext): Promise<Recording> {
     return rec;
   };
   try {
-    await ctx.resume();
+    await within(ctx.resume(), 4000);
     const settings = stream.getAudioTracks()[0]?.getSettings() as { latency?: number } | undefined;
     const inputLatency = settings?.latency ?? 0;
-    if (await loadWorklet(ctx)) {
+    if (await within(loadWorklet(ctx), 8000).catch(() => false)) {
       const backup = await standardCapture(ctx, stream, keep, inputLatency).catch(() => null);
       try {
         return watched(withBackup(preciseCapture(ctx, stream, keep, inputLatency), backup, release));

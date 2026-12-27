@@ -41,3 +41,13 @@ export async function takeHeld(id: string): Promise<boolean> {
   const state = await navigator.locks.query();
   return (state.held ?? []).some((l) => l.name === `ps-take-${id}`);
 }
+
+/** Un seul onglet range une prise interrompue. Faux si un autre s'en occupe déjà. */
+export async function withRecoveryLock(id: string, work: () => Promise<void>): Promise<boolean> {
+  if (!navigator.locks) { await work(); return true; }
+  return navigator.locks.request(`ps-recover-${id}`, { ifAvailable: true }, async (lock) => {
+    if (!lock) return false;
+    await work();
+    return true;
+  });
+}

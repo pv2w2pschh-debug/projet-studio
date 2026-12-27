@@ -1,4 +1,5 @@
 /** Écoute en direct au casque : micro → correction de justesse → effets de la piste. */
+import { within } from '../within';
 import { defaultPitch, type PitchSettings } from '../dsp/scales';
 import type { PitchPoint } from '../dsp/corrector';
 import type { Track } from '../types';
@@ -33,10 +34,10 @@ export async function startMonitor(
   useRecordingSession();
   let stream: MediaStream | undefined;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
+    stream = await within(navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-    });
-    await ctx.audioWorklet.addModule(new URL('pitch-worklet.js', document.baseURI).href);
+    }), 30000, (late) => late.getTracks().forEach((t) => t.stop()));
+    await within(ctx.audioWorklet.addModule(new URL('pitch-worklet.js', document.baseURI).href), 8000);
     if (mine !== request) { stream.getTracks().forEach((t) => t.stop()); usePlaybackSession(); return false; }
     const source = ctx.createMediaStreamSource(stream);
     const node = new AudioWorkletNode(ctx, 'ps-pitch', { channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1] });

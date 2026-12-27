@@ -1,4 +1,5 @@
 import { assetIds, migrate, type Project } from '../types';
+import { TimeoutError, within } from '../within';
 import { SaveConflict, type ProjectRepository, type TakeChunk, type TakeInfo } from './repository';
 
 type Store = 'projects' | 'assets';
@@ -21,7 +22,7 @@ function connect(): Promise<IDBDatabase> {
     request.onsuccess = () => {
       const db = request.result;
       // fermée par le navigateur (iOS en arrière-plan) ou par une mise à jour : on rouvrira
-      const forget = () => { if (opening === attempt) opening = null; };
+      const forget = () => { opening = null; };
       db.onclose = forget;
       db.onversionchange = () => { db.close(); forget(); };
       everOpened = true;
@@ -29,9 +30,11 @@ function connect(): Promise<IDBDatabase> {
     };
     request.onerror = () => reject(request.error);
   });
-  attempt.catch(() => { if (opening === attempt) opening = null; });
-  opening = attempt;
-  return attempt;
+  // un autre onglet figé peut bloquer l'ouverture ; une réponse tardive est refermée
+  const limited = within(attempt, 8000, (db) => db.close());
+  limited.catch(() => { if (opening === limited) opening = null; });
+  opening = limited;
+  return limited;
 }
 
 /** null : pas de stockage durable sur ce navigateur, on reste en mémoire. */
@@ -39,7 +42,12 @@ async function database(): Promise<IDBDatabase | null> {
   if (memoryOnly) return null;
   let failure: unknown;
   for (let i = 0; i < 3; i++) {
-    try { return await connect(); } catch (e) { failure = e; }
+    try { return await connect(); }
+    catch (e) {
+      // base occupée par un autre onglet : elle existe, on ne la remplace pas par la mémoire
+      if (e instanceof TimeoutError) throw e;
+      failure = e;
+    }
   }
   // une base déjà ouverte qui ne répond plus n'est pas remplacée en silence par la mémoire
   if (everOpened) throw failure;
@@ -61,8 +69,14 @@ async function transact<T>(stores: Store[], mode: IDBTransactionMode,
         const tx = db.transaction(stores, mode);
         let failure: Error | null = null;
         const result = op(tx, (e) => { failure = e; tx.abort(); });
-        tx.oncomplete = () => resolve(result());
-        tx.onabort = () => reject(failure ?? tx.error ?? new DOMException('transaction interrompue', 'AbortError'));
+        // abandonnée plutôt que laissée en attente : elle ne s'écrira pas plus tard
+        const timer = setTimeout(() => { failure = new TimeoutError(); try { tx.abort(); } catch { /* déjà finie */ } },
+          mode === 'readonly' ? 8000 : 20000);
+        tx.oncomplete = () => { clearTimeout(timer); resolve(result()); };
+        tx.onabort = () => {
+          clearTimeout(timer);
+          reject(failure ?? tx.error ?? new DOMException('transaction interrompue', 'AbortError'));
+        };
       });
     } catch (e) {
       if (attempt > 0 || !LOST.includes((e as Error).name)) throw e;

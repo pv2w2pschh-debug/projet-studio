@@ -108,7 +108,7 @@ export function App() {
 
       {studio.project && (
         <footer className="transport">
-          <button className="round" aria-label="Arrêter" disabled={studio.recordState === 'starting' || studio.recordState === 'saving'} onClick={() => void studio.stop()}><Icon name="stop" /></button>
+          <button className="round" aria-label="Arrêter" disabled={studio.recordState === 'saving'} onClick={() => void studio.stop()}><Icon name="stop" /></button>
           <button className="round play" aria-label={now.playing ? 'Pause' : 'Lire'} disabled={studio.recordState !== 'idle'} onClick={() => void studio.playPause()}>
             <Icon name={now.playing && !recording ? 'pause' : 'play'} />
           </button>

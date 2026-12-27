@@ -6,11 +6,13 @@ import { encodeWav } from '../audio/wav';
 import { shiftVoice } from '../dsp/harmony';
 import type { ScaleId } from '../dsp/scales';
 import { stopMonitor } from '../audio/monitor';
+import { useRecordingSession } from '../audio/session';
 import { micErrorMessage, startRecording, type CaptureMode, type Recording } from '../audio/recorder';
 import { saveMix } from '../platform';
 import { repository, SaveConflict } from '../storage';
-import { closeProjectLock, holdProjectLock, holdTakeLock, openElsewhere, takeHeld } from '../storage/lock';
-import { readTake, TakeJournal, within } from '../audio/journal';
+import { closeProjectLock, holdProjectLock, holdTakeLock, openElsewhere, takeHeld, withRecoveryLock } from '../storage/lock';
+import { readTake, TakeJournal } from '../audio/journal';
+import { TimeoutError, within } from '../within';
 import { assetIds, newProject, newTrack, uid, type Project, type Track } from '../types';
 
 export type RecordState = 'idle' | 'starting' | 'recording' | 'saving';
@@ -49,6 +51,11 @@ export function useStudio() {
   } | null>(null);
   const timer = useRef<number>();
   const loading = useRef(0);
+  /** numéro du démarrage de prise en cours ; « Arrêter » le périme */
+  const attempt = useRef(0);
+  const ending = useRef(false);
+  /** audios du projet ouvert qui n'ont pas pu être préparés (à recharger) */
+  const unloaded = useRef<string[]>([]);
   const unwatch = useRef<() => void>();
   const interrupted = useRef(false);
   /** historique pour annuler / rétablir (le projet est immuable : on garde des références) */
@@ -147,8 +154,10 @@ export function useStudio() {
         status(repository.persistent() && !audio.lost);
       }
       return true;
-    } catch {
-      return fail('Sauvegarde impossible : l’espace de stockage est peut-être plein. Ne fermez pas la page.');
+    } catch (e) {
+      return fail(e instanceof TimeoutError
+        ? 'Stockage occupé par un autre onglet : nouvel essai automatique. Ne fermez pas la page.'
+        : 'Sauvegarde impossible : l’espace de stockage est peut-être plein. Ne fermez pas la page.');
     }
   }, [keepAsCopy, status, storeAudio]);
 
@@ -220,15 +229,30 @@ export function useStudio() {
     }));
   }, [update]);
 
+  /** la liste des projets n'est « vide » qu'après une réponse du stockage */
+  const [library, setLibrary] = useState<'loading' | 'ready' | 'busy'>('loading');
+  const relist = useRef<number>();
   const refreshRecents = useCallback(async () => {
-    try { setRecents(await repository.list()); } catch { setRecents([]); }
+    window.clearTimeout(relist.current);
+    try {
+      setRecents(await repository.list());
+      setLibrary('ready');
+    } catch {
+      setLibrary('busy');
+      relist.current = window.setTimeout(() => void refreshRecents(), 4000);
+    }
   }, []);
 
   useEffect(() => { void refreshRecents(); }, [refreshRecents]);
 
   useEffect(() => {
     const keep = () => { recording.current?.journal.flush(); void persist(); };
-    const flush = () => { if (document.visibilityState === 'hidden') keep(); };
+    const flush = () => {
+      if (document.visibilityState !== 'hidden') return;
+      keep();
+      // hors prise, un onglet caché sur téléphone rend le micro et l'audio aux autres
+      if (!taking.current && matchMedia('(pointer: coarse)').matches) { stopMonitor(); engine.rest(); }
+    };
     const leave = keep;
     const warn = (e: BeforeUnloadEvent) => { if (failing.current) e.preventDefault(); };
     document.addEventListener('visibilitychange', flush);
@@ -274,7 +298,9 @@ export function useStudio() {
     const token = ++loading.current;
     const before = changes.current;
     engine.stop();
-    const p = await repository.get(id).catch(() => undefined);
+    let unreachable = false;
+    const p = await repository.get(id).catch(() => { unreachable = true; return undefined; });
+    if (unreachable) setMessage('Stockage occupé : fermez les autres onglets du studio, puis réessayez.');
     if (!p || token !== loading.current) return false;
     setBusy('Chargement du projet…');
     past.current = [];
@@ -289,14 +315,22 @@ export function useStudio() {
     }
     holdProjectLock(p.id);
     let missing = 0;
+    let late = 0;
     for (const assetId of used) {
       if (engine.buffers.has(assetId)) continue;
+      // après un premier appel sans réponse, on n'attend pas les suivants
+      if (late) { late++; continue; }
       try {
         const blob = await repository.getAsset(assetId);
         if (!blob) throw new Error('absent');
-        engine.buffers.set(assetId, await engine.decode(await blob.arrayBuffer()));
-      } catch { missing++; }
+        engine.buffers.set(assetId, await within(engine.decode(await blob.arrayBuffer()), 15000));
+      } catch (e) {
+        if (e instanceof TimeoutError) late++;
+        else missing++;
+      }
     }
+    if (late) engine.reset();
+    unloaded.current = late ? used.filter((id) => !engine.buffers.has(id)) : [];
     await queue.current;
     if (token !== loading.current) return false;
     if (taking.current || changes.current !== before) {
@@ -311,9 +345,16 @@ export function useStudio() {
     unwritten.current.clear();
     status(repository.persistent() && !missing);
     setSelected(p.tracks[0]?.id ?? '');
-    setMessage(missing ? `${missing} fichier(s) audio introuvable(s) dans ce navigateur.` : '');
+    setMessage(missing ? `${missing} fichier(s) audio introuvable(s) dans ce navigateur.`
+      : late ? `${late} audio(s) pas encore chargé(s) : retournez aux projets et rouvrez celui-ci.` : '');
     try { localStorage.setItem('ps-last', p.id); } catch { /* facultatif */ }
-    await recoverRef.current();
+    delegated.current = false;
+    await recoverRef.current().catch(() => undefined);
+    // un autre onglet a rangé (ou range) une prise pendant ce chargement : on reprend sa version
+    const stored = await repository.revision(p.id).catch(() => null);
+    if (delegated.current || (!dirty.current && stored !== null && stored !== baseRev.current)) {
+      window.setTimeout(() => window.dispatchEvent(new Event('focus')), delegated.current ? 2000 : 0);
+    }
     return true;
   }, [commit, persist, status]);
 
@@ -406,6 +447,8 @@ export function useStudio() {
 
   /** Range dans le projet ouvert les prises écrites mais jamais terminées. Vrai s'il y en avait. */
   const recovering = useRef<Promise<boolean> | null>(null);
+  /** un autre onglet range en ce moment une prise interrompue */
+  const delegated = useRef(false);
   const salvage = useCallback(async (): Promise<boolean> => {
     const projectId = ref.current?.id;
     if (!projectId) return false;
@@ -415,36 +458,41 @@ export function useStudio() {
       if (recording.current?.journal.info.id === info.id || (await takeHeld(info.id))) continue;
       const open = ref.current;
       if (!open || open.id !== projectId) break;
-      handled = true;
-      try {
-        const already = open.tracks.some((x) => x.clips.some((c) => c.assetId === info.id));
-        const take = await readTake(engine.context(), info);
-        const trim = Math.max(0, info.offset);
-        if (!already && (!take || take.buffer.duration - trim < 0.1)) {
-          await repository.dropTake(info.id);
-          setMessage('Une prise a été interrompue avant qu’aucun son n’ait été conservé (décompte ou tout début).');
-          continue;
+      const mine = await withRecoveryLock(info.id, async () => {
+        // un autre onglet a pu la ranger entre-temps
+        if (!(await repository.takes()).some((x) => x.id === info.id)) return;
+        handled = true;
+        try {
+          const already = open.tracks.some((x) => x.clips.some((c) => c.assetId === info.id));
+          const take = await readTake(engine.context(), info);
+          const trim = Math.max(0, info.offset);
+          if (!already && (!take || take.buffer.duration - trim < 0.1)) {
+            await repository.dropTake(info.id);
+            setMessage('Une prise a été interrompue avant qu’aucun son n’ait été conservé (décompte ou tout début).');
+            return;
+          }
+          if (!already) {
+            await addAudio(take!.blob ?? encodeWav(take!.buffer), take!.buffer, 'Prise récupérée',
+              { assetId: info.id, trackId: info.trackId, start: info.from + Math.max(0, -info.offset), trim });
+          } else if (take && !(await repository.hasAsset(info.id))) {
+            // le projet cite déjà cette prise mais son audio n'a pas été écrit
+            engine.buffers.set(info.id, take.buffer);
+            await repository.saveAsset(info.id, take.blob ?? encodeWav(take.buffer));
+          }
+          const safe = (await persist()) && (await repository.hasAsset(info.id));
+          // tant que ce n'est pas rangé, la copie de la prise reste sur le disque
+          if (safe) await repository.dropTake(info.id);
+          if (!already && take) {
+            const seconds = Math.round(take.buffer.duration - trim);
+            const length = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+            setMessage(safe ? `Prise interrompue puis récupérée : ${length} conservées.`
+              : `Prise récupérée (${length}) mais pas encore sauvegardée. Exportez en WAV avant de fermer.`);
+          }
+        } catch {
+          setMessage('Une prise interrompue n’a pas encore pu être relue. Elle reste sur l’appareil : rouvrez le projet.');
         }
-        if (!already) {
-          await addAudio(take!.blob ?? encodeWav(take!.buffer), take!.buffer, 'Prise récupérée',
-            { assetId: info.id, trackId: info.trackId, start: info.from + Math.max(0, -info.offset), trim });
-        } else if (take && !(await repository.hasAsset(info.id))) {
-          // le projet cite déjà cette prise mais son audio n'a pas été écrit
-          engine.buffers.set(info.id, take.buffer);
-          await repository.saveAsset(info.id, take.blob ?? encodeWav(take.buffer));
-        }
-        const safe = (await persist()) && (await repository.hasAsset(info.id));
-        // tant que ce n'est pas rangé, la copie de la prise reste sur le disque
-        if (safe) await repository.dropTake(info.id);
-        if (!already && take) {
-          const seconds = Math.round(take.buffer.duration - trim);
-          const length = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-          setMessage(safe ? `Prise interrompue puis récupérée : ${length} conservées.`
-            : `Prise récupérée (${length}) mais pas encore sauvegardée. Exportez en WAV avant de fermer.`);
-        }
-      } catch {
-        setMessage('Une prise interrompue n’a pas encore pu être relue. Elle reste sur l’appareil : rouvrez le projet.');
-      }
+      });
+      if (!mine) { handled = true; delegated.current = true; }
     }
     return handled;
   }, [addAudio, persist]);
@@ -465,7 +513,7 @@ export function useStudio() {
     for (const file of list) {
       setBusy(`Import de ${file.name}…`);
       try {
-        const buffer = await engine.decode(await file.arrayBuffer());
+        const buffer = await within(engine.decode(await file.arrayBuffer()), 30000);
         if (!ref.current || loading.current !== opened) break;
         const name = asInstrumental ? 'Instrumental' : file.name.replace(/\.[^.]+$/, '').slice(0, 40);
         await addAudio(file, buffer, name);
@@ -481,7 +529,17 @@ export function useStudio() {
 
   const stop = useCallback(async () => {
     const current = recording.current;
-    if (!current) { engine.stop(); return; }
+    if (!current) {
+      // « Arrêter » pendant « Micro… » : on abandonne le démarrage
+      if (taking.current && !ending.current) {
+        attempt.current++;
+        taking.current = false;
+        setRecordState('idle');
+      }
+      engine.stop();
+      return;
+    }
+    ending.current = true;
     recording.current = null;
     unwatch.current?.();
     const cut = interrupted.current;
@@ -494,6 +552,7 @@ export function useStudio() {
       await within(current.rec.stop(), 15000).catch(() => undefined);
       await engine.seek(current.from, ref.current!);
       taking.current = false;
+      ending.current = false;
       setRecordState('idle');
       setMessage(cut ? 'Enregistrement interrompu pendant le décompte : aucune prise.' : 'Prise annulée pendant le décompte.');
       return;
@@ -523,10 +582,11 @@ export function useStudio() {
     }
     await current.unlock();
     // l'arrêt a échoué : on repart de ce qui a été écrit pendant la prise
-    if (!done && !(await recover())) {
+    if (!done && !(await recover().catch(() => false))) {
       setMessage(cut ? 'Enregistrement interrompu : rien n’a pu être récupéré.' : 'La prise est vide ou illisible. Réessayez.');
     }
     taking.current = false;
+    ending.current = false;
     setRecordState('idle');
   }, [addAudio, persist, recover]);
   const stopRef = useRef(stop);
@@ -542,12 +602,22 @@ export function useStudio() {
     if (engine.state === 'playing') engine.pause();
     const from = engine.position();
     let rec: Recording | undefined;
+    const mine = ++attempt.current;
+    const abandoned = () => mine !== attempt.current;
+    /** referme un démarrage annulé sans couper le micro d'un nouvel essai déjà lancé */
+    const discard = async (old: Recording) => {
+      await old.stop().catch(() => undefined);
+      if (taking.current) useRecordingSession();
+    };
     try {
+      await engine.wake(); // appelé dans le geste de l'utilisateur (nécessaire sur iOS)
       const ctx = engine.context();
-      void ctx.resume(); // dans le geste de l'utilisateur (nécessaire sur iOS)
       await engine.prepare(ref.current!); // avant le micro : pas d'attente pendant la prise
+      if (abandoned()) return;
       rec = await startRecording(ctx);
+      if (abandoned()) { await discard(rec); return; }
       const when = await engine.play(ref.current!, countIn * 4);
+      if (abandoned()) { if (!taking.current) engine.stop(); await discard(rec); return; }
       const tracks = ref.current!.tracks;
       const target = tracks.find((t) => t.id === selectedId && (!t.clips.length || t.adlib)) ?? tracks.find((t) => !t.clips.length);
       const trackId = target?.id ?? '';
@@ -568,7 +638,9 @@ export function useStudio() {
       unwatch.current = rec.watch?.(() => { interrupted.current = true; void stopRef.current(); });
     } catch (e) {
       void rec?.stop().catch(() => undefined);
+      if (abandoned()) return;
       engine.stop();
+      if (e instanceof TimeoutError) engine.reset();
       taking.current = false;
       setRecordState('idle');
       setMessage(micErrorMessage(e));
@@ -595,7 +667,7 @@ export function useStudio() {
   const playPause = useCallback(async () => {
     if (!ref.current || recordState !== 'idle') return;
     if (engine.state === 'playing') engine.pause();
-    else await engine.play(ref.current);
+    else await engine.play(ref.current).catch(() => setMessage('L’audio ne répond pas. Touchez de nouveau « Lire ».'));
   }, [recordState]);
 
   const seek = useCallback(async (time: number) => {
@@ -665,6 +737,10 @@ export function useStudio() {
 
   const exportMix = useCallback(async () => {
     if (!ref.current) return;
+    if (assetIds(ref.current).some((id) => unloaded.current.includes(id) && !engine.buffers.has(id))) {
+      setMessage('Export impossible : tous les audios ne sont pas chargés. Rouvrez le projet.');
+      return;
+    }
     setBusy('Mixage en cours…');
     try {
       const mix = await engine.render(ref.current);
@@ -681,7 +757,7 @@ export function useStudio() {
     update, updateTrack, openProject, createProject, deleteProject, importFiles, record, stop,
     playPause, seek, restart, edit, undo, redo, canUndo: past.current.length > 0, canRedo: future.current.length > 0, addTrack, removeTrack, exportMix, refreshRecents,
     captureMode, latencyMs, changeLatency, tuning,
-    click, toggleClick, countIn, changeCountIn, addAdlib, addVoices,
+    click, toggleClick, countIn, changeCountIn, addAdlib, addVoices, library,
   };
 }
 

@@ -21,7 +21,7 @@ const details = (p: Project) => `${p.tracks.length} piste(s) · ${p.bpm} BPM · 
 export function Home({ studio, go }: { studio: Studio; go: (page: string) => void }) {
   const [doomed, setDoomed] = useState<Project | null>(null);
   const open = async (id: string) => { if (await studio.openProject(id)) go('studio'); };
-  const create = async () => { await studio.createProject(); go('studio'); };
+  const create = async () => { if (await studio.createProject()) go('studio'); };
   const list = studio.recents.map((p) => (studio.project?.id === p.id ? studio.project : p));
   const featured = studio.project ?? list[0];
   const others = list.filter((p) => p.id !== featured?.id);
@@ -41,6 +41,12 @@ export function Home({ studio, go }: { studio: Studio; go: (page: string) => voi
           </div>
           <Arrangement project={featured} />
           <button className="btn light block" onClick={() => open(featured.id)}><Icon name="play" size={18} /> Ouvrir le studio</button>
+        </section>
+      ) : studio.library !== 'ready' ? (
+        // tant que le stockage n'a pas répondu, ne pas faire croire qu'il n'y a aucun projet
+        <section className="featured">
+          <h2>{studio.library === 'loading' ? 'Chargement de vos projets…' : 'Vos projets ne répondent pas'}</h2>
+          {studio.library === 'busy' && <p>Ils ne sont pas perdus : le stockage est occupé. Fermez les autres onglets du studio ; un nouvel essai est fait automatiquement.</p>}
         </section>
       ) : (
         <section className="featured">

@@ -1,5 +1,6 @@
 import { usePlaybackSession, useRecordingSession } from './session';
 import { watchInterruption } from './interruption';
+import { within, type Captured } from './journal';
 import { encodeWav } from './wav';
 
 /**
@@ -18,6 +19,8 @@ export interface Recording {
   inputLatency: number;
   mode: CaptureMode;
   stop(): Promise<Take>;
+  /** reçoit le son au fur et à mesure (y compris ce qui est déjà arrivé) */
+  tap?(listener: (captured: Captured) => void): void;
   /** instant (performance.now) des derniers échantillons reçus (capture précise) */
   heardAt?(): number;
   /** prévient si la prise est interrompue ; renvoie la fonction qui arrête la surveillance */
@@ -53,11 +56,16 @@ function preciseCapture(ctx: AudioContext, stream: MediaStream, release: () => v
   const chunks: Float32Array[] = [];
   let ended: () => void = () => {};
   let heard = 0; // 0 tant qu'aucun échantillon n'est arrivé
+  let listener: ((captured: Captured) => void) | undefined;
   const recording: Recording = {
     startedAt: ctx.currentTime,
     inputLatency,
     mode: 'précise',
     heardAt: () => heard,
+    tap(next) {
+      listener = next;
+      chunks.forEach((pcm) => next({ pcm }));
+    },
     async stop() {
       await new Promise<void>((resolve) => {
         ended = resolve;
@@ -82,6 +90,7 @@ function preciseCapture(ctx: AudioContext, stream: MediaStream, release: () => v
     if (!chunks.length) recording.startedAt = e.data.first / ctx.sampleRate;
     chunks.push(e.data.data);
     heard = performance.now();
+    listener?.({ pcm: e.data.data });
   };
   source.connect(node).connect(silent).connect(ctx.destination);
   return recording;
@@ -91,17 +100,26 @@ async function standardCapture(ctx: AudioContext, stream: MediaStream, release: 
   if (typeof MediaRecorder === 'undefined') throw new DOMException('non pris en charge', 'NotSupportedError');
   const recorder = new MediaRecorder(stream);
   const chunks: Blob[] = [];
-  recorder.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  let listener: ((captured: Captured) => void) | undefined;
+  recorder.ondataavailable = (e) => {
+    if (!e.data.size) return;
+    chunks.push(e.data);
+    listener?.({ media: e.data });
+  };
   await new Promise<void>((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('recorder')), 3000);
     recorder.onstart = () => { clearTimeout(timeout); resolve(); };
     recorder.onerror = () => { clearTimeout(timeout); reject(new Error('recorder')); };
-    recorder.start();
+    recorder.start(1000); // un fragment par seconde, pour l'écrire au fur et à mesure
   });
   return {
     startedAt: ctx.currentTime,
     inputLatency,
     mode: 'standard',
+    tap(next) {
+      listener = next;
+      chunks.forEach((media) => next({ media }));
+    },
     async stop() {
       await new Promise<void>((resolve) => {
         if (recorder.state === 'inactive') return resolve();
@@ -111,7 +129,7 @@ async function standardCapture(ctx: AudioContext, stream: MediaStream, release: 
       });
       release();
       const blob = new Blob(chunks, { type: recorder.mimeType });
-      const buffer = await ctx.decodeAudioData(await blob.arrayBuffer());
+      const buffer = await within(ctx.decodeAudioData(await blob.arrayBuffer()), 8000);
       return { buffer, blob };
     },
   };
@@ -124,25 +142,29 @@ function withBackup(precise: Recording, backup: Recording | null, release: () =>
     inputLatency: precise.inputLatency,
     mode: 'précise',
     heardAt: precise.heardAt,
+    tap(next) {
+      precise.tap?.(next);
+      backup?.tap?.(next);
+    },
     async stop() {
       // les deux sont arrêtées avant de libérer le micro
       const spare = backup?.stop().catch(() => null);
       try {
         const take = await precise.stop();
+        // une bonne prise n'attend pas la copie de secours, dont le décodage peut traîner sur iOS
         if (take.buffer.getChannelData(0).some((v) => v !== 0) || !spare) {
           recording.startedAt = precise.startedAt;
+          release();
           return take;
         }
         throw new Error('silence');
       } catch (e) {
         const take = await spare;
+        release();
         if (!take) throw e;
         recording.startedAt = backup!.startedAt;
         recording.mode = 'standard';
         return take;
-      } finally {
-        await spare;
-        release();
       }
     },
   };

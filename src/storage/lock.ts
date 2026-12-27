@@ -26,3 +26,18 @@ export async function openElsewhere(id: string): Promise<boolean> {
   const state = await navigator.locks.query();
   return (state.held ?? []).some((l) => l.name === name(id));
 }
+
+/** Signale qu'une prise est en cours d'écriture ici, pour qu'un autre onglet ne la « récupère » pas. */
+export function holdTakeLock(id: string): () => Promise<unknown> {
+  if (!navigator.locks) return async () => {};
+  let done: () => void = () => {};
+  const held = new Promise<void>((resolve) => { done = resolve; });
+  const request = navigator.locks.request(`ps-take-${id}`, () => held).catch(() => undefined);
+  return () => { done(); return request; };
+}
+
+export async function takeHeld(id: string): Promise<boolean> {
+  if (!navigator.locks) return false;
+  const state = await navigator.locks.query();
+  return (state.held ?? []).some((l) => l.name === `ps-take-${id}`);
+}

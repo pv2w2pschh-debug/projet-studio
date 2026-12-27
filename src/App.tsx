@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { interruptedProject } from './state/pending';
 import { engine } from './audio/engine';
 import { useStudio } from './state/useStudio';
 import { Assistant } from './ui/Assistant';
@@ -27,12 +28,15 @@ export function App() {
     const onHash = () => setPage(fromHash());
     addEventListener('hashchange', onHash);
     // Après un rechargement (ex. autorisation du micro), rouvrir le dernier projet.
-    if (fromHash() !== 'accueil') {
+    // Une prise interrompue attend : son projet est ouvert tout de suite, quelle que soit la page.
+    void (async () => {
+      const waiting = await interruptedProject();
+      if (waiting && (await studio.openProject(waiting))) { go('studio'); return; }
+      if (fromHash() === 'accueil') return;
       let last: string | null = null;
       try { last = localStorage.getItem('ps-last'); } catch { /* facultatif */ }
-      if (last) void studio.openProject(last).then((ok) => { if (!ok) go('accueil'); });
-      else go('accueil');
-    }
+      if (!last || !(await studio.openProject(last))) go('accueil');
+    })();
     return () => removeEventListener('hashchange', onHash);
   }, []);
 

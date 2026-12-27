@@ -1,5 +1,5 @@
 import { assetIds, migrate, type Project } from '../types';
-import { SaveConflict, type ProjectRepository } from './repository';
+import { SaveConflict, type ProjectRepository, type TakeChunk, type TakeInfo } from './repository';
 
 type Store = 'projects' | 'assets';
 interface StoredAsset { data: ArrayBuffer; type: string }
@@ -95,6 +95,11 @@ const unused = (ids: string[], projects: Project[]) => {
   return ids.filter((id) => !used.has(id));
 };
 
+/* Les prises en cours vont dans le magasin « assets » sous des clés « take:… » : la base garde
+   la même version, et les versions précédentes de l'application continuent de l'ouvrir. */
+const infoKey = (id: string) => `take:${id}:info`;
+const range = (prefix: string) => IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+
 export const localRepository: ProjectRepository = {
   async list() {
     const all = (await database())
@@ -156,5 +161,26 @@ export const localRepository: ProjectRepository = {
     return (await database()) ? (await one('assets', 'readonly', (s) => s.count(id))) > 0 : memory.assets.has(id);
   },
   removeAsset: (id) => drop('assets', id),
+  async writeTake(info, seq, chunk) {
+    if (!(await database())) return; // sans stockage durable, rien à protéger
+    await transact(['assets'], 'readwrite', (tx) => {
+      const store = tx.objectStore('assets');
+      store.put(info, infoKey(info.id));
+      store.put(chunk, `take:${info.id}:chunk:${String(seq).padStart(7, '0')}`);
+      return () => undefined;
+    });
+  },
+  async takes() {
+    if (!(await database())) return [];
+    const all = await one<unknown[]>('assets', 'readonly', (s) => s.getAll(range('take:')));
+    return all.filter((v): v is TakeInfo => !!(v as TakeInfo).projectId);
+  },
+  async takeChunks(id) {
+    if (!(await database())) return [];
+    return one<TakeChunk[]>('assets', 'readonly', (s) => s.getAll(range(`take:${id}:chunk:`)));
+  },
+  async dropTake(id) {
+    if (await database()) await one('assets', 'readwrite', (s) => s.delete(range(`take:${id}:`)));
+  },
   persistent: () => !memoryOnly,
 };

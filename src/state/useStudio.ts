@@ -9,7 +9,8 @@ import { stopMonitor } from '../audio/monitor';
 import { micErrorMessage, startRecording, type CaptureMode, type Recording } from '../audio/recorder';
 import { saveMix } from '../platform';
 import { repository, SaveConflict } from '../storage';
-import { closeProjectLock, holdProjectLock, openElsewhere } from '../storage/lock';
+import { closeProjectLock, holdProjectLock, holdTakeLock, openElsewhere, takeHeld } from '../storage/lock';
+import { readTake, TakeJournal, within } from '../audio/journal';
 import { assetIds, newProject, newTrack, uid, type Project, type Track } from '../types';
 
 export type RecordState = 'idle' | 'starting' | 'recording' | 'saving';
@@ -42,7 +43,10 @@ export function useStudio() {
   const ref = useRef<Project | null>(null);
   /** vrai du clic sur « Enregistrer » jusqu'à la fin de la sauvegarde de la prise */
   const taking = useRef(false);
-  const recording = useRef<{ rec: Recording; trackId: string; from: number; when: number } | null>(null);
+  const recording = useRef<{
+    rec: Recording; trackId: string; from: number; when: number;
+    journal: TakeJournal; unlock: () => Promise<unknown>; latency: number;
+  } | null>(null);
   const timer = useRef<number>();
   const loading = useRef(0);
   const unwatch = useRef<() => void>();
@@ -223,8 +227,9 @@ export function useStudio() {
   useEffect(() => { void refreshRecents(); }, [refreshRecents]);
 
   useEffect(() => {
-    const flush = () => { if (document.visibilityState === 'hidden') void persist(); };
-    const leave = () => void persist();
+    const keep = () => { recording.current?.journal.flush(); void persist(); };
+    const flush = () => { if (document.visibilityState === 'hidden') keep(); };
+    const leave = keep;
     const warn = (e: BeforeUnloadEvent) => { if (failing.current) e.preventDefault(); };
     document.addEventListener('visibilitychange', flush);
     window.addEventListener('pagehide', leave);
@@ -308,6 +313,7 @@ export function useStudio() {
     setSelected(p.tracks[0]?.id ?? '');
     setMessage(missing ? `${missing} fichier(s) audio introuvable(s) dans ce navigateur.` : '');
     try { localStorage.setItem('ps-last', p.id); } catch { /* facultatif */ }
+    await recoverRef.current();
     return true;
   }, [commit, persist, status]);
 
@@ -364,14 +370,17 @@ export function useStudio() {
       await queue.current;
       await closeProjectLock();
     }
+    for (const take of await repository.takes().catch(() => [])) {
+      if (take.projectId === p.id) await repository.dropTake(take.id).catch(() => undefined);
+    }
     await repository.remove(p);
     await refreshRecents();
   }, [commit, refreshRecents]);
 
   /** Ajoute un audio : remplit la piste vide choisie, sinon crée une piste. */
   const addAudio = useCallback(async (blob: Blob, buffer: AudioBuffer, name: string,
-    opts: { start?: number; trim?: number; trackId?: string } = {}) => {
-    const assetId = uid();
+    opts: { start?: number; trim?: number; trackId?: string; assetId?: string } = {}) => {
+    const assetId = opts.assetId ?? uid();
     engine.buffers.set(assetId, buffer);
     try { await repository.saveAsset(assetId, blob); }
     catch {
@@ -394,6 +403,58 @@ export function useStudio() {
     }, 'new');
     setSelected(id);
   }, [update]);
+
+  /** Range dans le projet ouvert les prises écrites mais jamais terminées. Vrai s'il y en avait. */
+  const recovering = useRef<Promise<boolean> | null>(null);
+  const salvage = useCallback(async (): Promise<boolean> => {
+    const projectId = ref.current?.id;
+    if (!projectId) return false;
+    const found = (await repository.takes().catch(() => [])).filter((x) => x.projectId === projectId);
+    let handled = false;
+    for (const info of found) {
+      if (recording.current?.journal.info.id === info.id || (await takeHeld(info.id))) continue;
+      const open = ref.current;
+      if (!open || open.id !== projectId) break;
+      handled = true;
+      try {
+        const already = open.tracks.some((x) => x.clips.some((c) => c.assetId === info.id));
+        const take = await readTake(engine.context(), info);
+        const trim = Math.max(0, info.offset);
+        if (!already && (!take || take.buffer.duration - trim < 0.1)) {
+          await repository.dropTake(info.id);
+          setMessage('Une prise a été interrompue avant qu’aucun son n’ait été conservé (décompte ou tout début).');
+          continue;
+        }
+        if (!already) {
+          await addAudio(take!.blob ?? encodeWav(take!.buffer), take!.buffer, 'Prise récupérée',
+            { assetId: info.id, trackId: info.trackId, start: info.from + Math.max(0, -info.offset), trim });
+        } else if (take && !(await repository.hasAsset(info.id))) {
+          // le projet cite déjà cette prise mais son audio n'a pas été écrit
+          engine.buffers.set(info.id, take.buffer);
+          await repository.saveAsset(info.id, take.blob ?? encodeWav(take.buffer));
+        }
+        const safe = (await persist()) && (await repository.hasAsset(info.id));
+        // tant que ce n'est pas rangé, la copie de la prise reste sur le disque
+        if (safe) await repository.dropTake(info.id);
+        if (!already && take) {
+          const seconds = Math.round(take.buffer.duration - trim);
+          const length = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+          setMessage(safe ? `Prise interrompue puis récupérée : ${length} conservées.`
+            : `Prise récupérée (${length}) mais pas encore sauvegardée. Exportez en WAV avant de fermer.`);
+        }
+      } catch {
+        setMessage('Une prise interrompue n’a pas encore pu être relue. Elle reste sur l’appareil : rouvrez le projet.');
+      }
+    }
+    return handled;
+  }, [addAudio, persist]);
+  /** une seule récupération à la fois, pour ne jamais ajouter deux fois la même prise */
+  const recover = useCallback((): Promise<boolean> => {
+    recovering.current ??= salvage().finally(() => { recovering.current = null; });
+    return recovering.current;
+  }, [salvage]);
+  const recoverRef = useRef(recover);
+  recoverRef.current = recover;
 
   const importFiles = useCallback(async (files: FileList | File[], asInstrumental = false) => {
     if (taking.current) { setMessage('Terminez la prise avant d’importer.'); return; }
@@ -427,7 +488,10 @@ export function useStudio() {
     interrupted.current = false;
     if (engine.countInLeft() > 0) {
       engine.stop();
-      await current.rec.stop().catch(() => undefined);
+      await current.journal.close();
+      await repository.dropTake(current.journal.info.id).catch(() => undefined);
+      await current.unlock();
+      await within(current.rec.stop(), 15000).catch(() => undefined);
       await engine.seek(current.from, ref.current!);
       taking.current = false;
       setRecordState('idle');
@@ -435,27 +499,36 @@ export function useStudio() {
       return;
     }
     setRecordState('saving');
-    const ctx = engine.context();
-    // Latence de sortie (ce que le chanteur entend en retard) lue avant l'arrêt.
-    const output = (ctx.outputLatency || 0) + (ctx.baseLatency || 0);
+    if (cut) setMessage('Prise interrompue : sauvegarde de ce qui a été enregistré…');
     engine.stop();
+    current.journal.flush();
+    const { info } = current.journal;
+    let done = false;
     try {
-      const { buffer, blob } = await current.rec.stop();
-      const offset = current.when - current.rec.startedAt + output + current.rec.inputLatency + CHAIN_DELAY + engine.limiterDelay() + latencyMs / 1000;
+      const { buffer, blob } = await within(current.rec.stop(), 15000);
+      await current.journal.close();
+      // la capture de secours peut avoir pris le relais : son début diffère
+      const offset = current.when - current.rec.startedAt + current.latency;
       await addAudio(blob, buffer, `Prise ${(ref.current?.tracks.length ?? 0) + 1}`, {
         // offset < 0 : la capture a commencé après la lecture, on décale le bloc.
-        start: current.from + Math.max(0, -offset), trim: Math.max(0, offset), trackId: current.trackId,
+        start: current.from + Math.max(0, -offset), trim: Math.max(0, offset), trackId: current.trackId, assetId: info.id,
       });
       setCaptureMode(current.rec.mode);
-      if (cut) setMessage('Enregistrement interrompu : la prise est conservée jusqu’à l’interruption.');
+      done = true;
+      if (cut) setMessage('Prise interrompue : elle est conservée jusqu’à l’interruption.');
       // écrite tout de suite : le navigateur peut suspendre la page
-      await persist();
+      if ((await persist()) && (await repository.hasAsset(info.id))) await repository.dropTake(info.id);
     } catch {
+      await current.journal.close();
+    }
+    await current.unlock();
+    // l'arrêt a échoué : on repart de ce qui a été écrit pendant la prise
+    if (!done && !(await recover())) {
       setMessage(cut ? 'Enregistrement interrompu : rien n’a pu être récupéré.' : 'La prise est vide ou illisible. Réessayez.');
     }
     taking.current = false;
     setRecordState('idle');
-  }, [addAudio, latencyMs, persist]);
+  }, [addAudio, persist, recover]);
   const stopRef = useRef(stop);
   stopRef.current = stop;
 
@@ -477,7 +550,19 @@ export function useStudio() {
       const when = await engine.play(ref.current!, countIn * 4);
       const tracks = ref.current!.tracks;
       const target = tracks.find((t) => t.id === selectedId && (!t.clips.length || t.adlib)) ?? tracks.find((t) => !t.clips.length);
-      recording.current = { rec, trackId: target?.id ?? '', from, when };
+      const trackId = target?.id ?? '';
+      // tout ce qui fixe la place de la prise est noté dès maintenant, au cas où la page disparaît
+      const latency = (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + rec.inputLatency + CHAIN_DELAY + engine.limiterDelay() + latencyMs / 1000;
+      const info = { id: uid(), projectId: ref.current!.id, trackId, from, offset: latency, rate: ctx.sampleRate };
+      const journal = new TakeJournal(info, () => setMessage('Attention : cette prise ne peut pas être protégée (stockage plein ?). Restez dans Safari jusqu’à la fin.'));
+      recording.current = { rec, trackId, from, when, journal, latency, unlock: holdTakeLock(info.id) };
+      const take = rec;
+      // le début réel de la capture n'est connu qu'au premier échantillon
+      let dated = false;
+      take.tap?.((captured) => {
+        if (!dated) { dated = true; info.offset = when - take.startedAt + latency; }
+        journal.push(captured);
+      });
       setRecordState('recording');
       interrupted.current = false;
       unwatch.current = rec.watch?.(() => { interrupted.current = true; void stopRef.current(); });
@@ -488,7 +573,7 @@ export function useStudio() {
       setRecordState('idle');
       setMessage(micErrorMessage(e));
     }
-  }, [selectedId, countIn]);
+  }, [selectedId, countIn, latencyMs]);
 
   const toggleClick = useCallback(() => {
     const on = !engine.click;

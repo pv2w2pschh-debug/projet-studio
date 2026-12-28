@@ -106,6 +106,9 @@ export const projects = (page) => page.evaluate(() => new Promise((resolve) => {
 export const pause = (page, ms = 1200) => page.waitForTimeout(ms);
 export const importer = async (page, file = tone()) => {
   const before = await page.locator('[data-clip]').count();
+  // sur la nouvelle page d'accueil, l'import est derrière le bouton +
+  const add = page.getByRole('button', { name: 'Créer ou importer un projet' });
+  if (await add.count()) await add.click();
   await page.locator('input[type=file]').first().setInputFiles(file);
   await page.waitForFunction((n) => document.querySelectorAll('[data-clip]').length > n, before);
 };

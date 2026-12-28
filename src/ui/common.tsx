@@ -13,6 +13,7 @@ const LINE: Record<string, string> = {
   cut: 'M12 3v18M5 9l3 3-3 3M19 9l-3 3 3 3', range: 'M7 4v16M17 4v16M10 12h4', copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
   up: 'M12 19V5M6 11l6-6 6 6',
   metro: 'M8 21h8l-2.500-18h-3zM12 15l6-9',
+  bell: 'M6 17v-6a6 6 0 0112 0v6l1.500 1.500h-15zM10 21h4', user: 'M12 4a4 4 0 100 8 4 4 0 000-8zM4 21c1-5 15-5 16 0',
   back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', down: 'M5 9l7 7 7-7', close: 'M6 6l12 12M18 6L6 18',
 };
 

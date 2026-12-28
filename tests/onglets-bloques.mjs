@@ -19,7 +19,7 @@ for (const touch of [true, false]) { // créer, modifier et enregistrer dans les
   const a = await t.tab(ctx); await importer(a); await take(a);
   if (touch) await hidden(a, 'hidden');
   const b = await t.tab(ctx);
-  await b.getByRole('button', { name: 'Nouveau projet' }).first().click(); await b.waitForSelector('.round.rec');
+  await b.getByRole('button', { name: 'Créer ou importer un projet' }).click(); await b.getByRole('button', { name: /^Nouveau projet/ }).click(); await b.waitForSelector('.round.rec');
   await bpm(b, 100); await take(b);
   if (touch) { await hidden(b, 'hidden'); await hidden(a, 'visible'); }
   await bpm(a, 120); await a.getByRole('button', { name: 'Retour aux projets' }).click();

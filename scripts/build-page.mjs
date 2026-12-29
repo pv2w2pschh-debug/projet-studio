@@ -19,7 +19,7 @@ writeFileSync('dist/page.html', `<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PROJECT STUDIO</title>
-<meta name="theme-color" content="#07070A">
+<meta name="theme-color" content="#0D0D12">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Sora:wght@600;700&display=swap">
 <meta name="claude:search" content="Studio de musique dans le navigateur, en français. Enregistrer une voix, importer une instrumentale, placer des pistes sur une timeline, ajouter des effets, découper et déplacer des clips, détecter le tempo et exporter le mixage. Thème sombre, pour ordinateur et mobile.">
 <style>${css}</style></head>

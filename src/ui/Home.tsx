@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react';
+import { useState } from 'react';
 import type { Studio } from '../state/useStudio';
 import { repository } from '../storage';
 import { projectEnd, type Project } from '../types';
@@ -6,28 +6,28 @@ import { clock, Confirm, FileButton, Icon } from './common';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 const NAME_KEY = 'ps-prenom';
+const LANES = ['#8b6cff', '#4d82ff', '#6366f1', '#e062b4', '#a78bfa'];
 
 /** Vue miniature de l'arrangement : les vraies positions des blocs de chaque piste. */
 function Arrangement({ project }: { project: Project }) {
   const end = projectEnd(project) || 1;
   return (
     <span className="arrangement" aria-hidden="true">
-      {project.tracks.slice(0, 5).map((t) => (
-        <span key={t.id}>{t.clips.map((c) => <i key={c.id} style={{ left: `${(c.start / end) * 100}%`, width: `${(c.duration / end) * 100}%`, background: t.color }} />)}</span>
+      {project.tracks.slice(0, 5).map((t, n) => (
+        <span key={t.id}>{t.clips.map((c) => <i key={c.id} style={{ left: `${(c.start / end) * 100}%`, width: `${(c.duration / end) * 100}%`, background: LANES[n % LANES.length] }} />)}</span>
       ))}
     </span>
   );
 }
 
-/** Couleurs de pochette : propres à chaque projet et stables, calculées à partir de son identifiant. */
-function hues(id: string): CSSProperties {
+/** Teinte de pochette : stable pour chaque projet, parmi quatre accords de la palette. */
+function toneOf(id: string) {
   let n = 2166136261;
   for (const c of id) n = Math.imul(n ^ c.charCodeAt(0), 16777619);
-  const h = (n >>> 8) % 360;
-  return { '--h1': h, '--h2': (h + 70) % 360 } as CSSProperties;
+  return `tone${(n >>> 8) % 4}`;
 }
 const initials = (name: string) => name.split(/\s+/).filter((w) => /^\p{L}/u.test(w)).slice(0, 2).map((w) => [...w][0]).join('').toUpperCase() || '♪';
-const Cover = ({ project }: { project: Project }) => <span className="cover" style={hues(project.id)} aria-hidden="true">{initials(project.name)}</span>;
+const Cover = ({ project }: { project: Project }) => <span className={`cover ${toneOf(project.id)}`} aria-hidden="true">{initials(project.name)}</span>;
 
 const summary = (p: Project) => `${p.tracks.length} piste${p.tracks.length > 1 ? 's' : ''} · ${p.bpm} BPM · ${clock(projectEnd(p))}`;
 const day = (t: number) => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
@@ -83,7 +83,7 @@ export function Home({ studio, go }: { studio: Studio; go: (page: string) => voi
       {slides.length > 0 ? (
         <section className="carousel" aria-label="Reprendre">
           {slides.map((p, i) => (
-            <article key={p.id} className={`slide ${i === 0 ? 'featured' : ''}`} style={hues(p.id)}>
+            <article key={p.id} className={`slide ${toneOf(p.id)} ${i === 0 ? 'featured' : ''}`}>
               <div className="glass">
                 <span className="tag">{i === 0 ? 'Reprendre' : `Modifié le ${day(p.updatedAt)}`}</span>
                 <h2>{p.name}</h2>
@@ -97,7 +97,7 @@ export function Home({ studio, go }: { studio: Studio; go: (page: string) => voi
       ) : (
         // tant que le stockage n'a pas répondu, ne pas faire croire qu'il n'y a aucun projet
         <section className="carousel">
-          <article className="slide featured solo">
+          <article className="slide tone0 featured solo">
             <div className="glass">
               {studio.library !== 'ready' ? (
                 <>
@@ -120,7 +120,7 @@ export function Home({ studio, go }: { studio: Studio; go: (page: string) => voi
           <h3>Nouveau cette semaine</h3>
           <div className="week-row">
             {fresh.map((p) => (
-              <button key={p.id} className="glow" style={hues(p.id)} onClick={() => open(p.id)}>
+              <button key={p.id} className={`glow ${toneOf(p.id)}`} onClick={() => open(p.id)}>
                 <strong>{p.name}</strong>
                 <small>Créé le {day(p.createdAt)}</small>
               </button>

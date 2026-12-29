@@ -6,7 +6,7 @@ import { clock, Confirm, FileButton, Icon } from './common';
 
 const WEEK = 7 * 24 * 3600 * 1000;
 const NAME_KEY = 'ps-prenom';
-const LANES = ['#8b6cff', '#4d82ff', '#6366f1', '#e062b4', '#a78bfa'];
+const LANES = ['#a08ff0', '#7896f0', '#6f5ac8', '#d893d8', '#8d9ad8'];
 
 /** Vue miniature de l'arrangement : les vraies positions des blocs de chaque piste. */
 function Arrangement({ project }: { project: Project }) {

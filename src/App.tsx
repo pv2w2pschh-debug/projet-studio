@@ -3,10 +3,12 @@ import { interruptedProject } from './state/pending';
 import { engine } from './audio/engine';
 import { useStudio } from './state/useStudio';
 import { Assistant } from './ui/Assistant';
-import { clock, Icon } from './ui/common';
+import { publish } from './ui/clock';
+import { Icon } from './ui/common';
 import { Home } from './ui/Home';
 import { Mixer } from './ui/Mixer';
 import { StudioPage } from './ui/StudioPage';
+import { Transport } from './ui/Transport';
 import { tailSeconds } from './audio/effects';
 import { projectEnd } from './types';
 
@@ -16,7 +18,6 @@ const fromHash = () => PAGES.find((p) => p[0] === location.hash.slice(1))?.[0] ?
 export function App() {
   const studio = useStudio();
   const [page, setPage] = useState<string>(fromHash);
-  const [now, setNow] = useState({ position: 0, level: 0, playing: false, count: 0 });
 
   const go = (next: string) => {
     setPage(next);
@@ -46,7 +47,7 @@ export function App() {
       const p = studio.project;
       if (p && engine.state === 'playing' && studio.recordState === 'idle' && projectEnd(p) > 0 && engine.position() > projectEnd(p) + tailSeconds(p.tracks)) engine.stop();
       const next = { position: engine.position(), level: engine.level(), playing: engine.state === 'playing', count: Math.ceil((engine.countInLeft() * (p?.bpm ?? 90)) / 60) };
-      setNow((old) => (old.position === next.position && old.level === next.level && old.playing === next.playing && old.count === next.count ? old : next));
+      publish(next);
       frame = requestAnimationFrame(tick);
     };
     tick();
@@ -76,7 +77,6 @@ export function App() {
     return () => removeEventListener('keydown', key);
   }, [studio.playPause, studio.stop, studio.recordState]);
 
-  const recording = studio.recordState === 'recording';
   const view = studio.project ? page : 'accueil';
 
   return (
@@ -94,7 +94,7 @@ export function App() {
 
       <main>
         {view === 'accueil' && <Home studio={studio} go={go} />}
-        {view === 'studio' && <StudioPage studio={studio} position={now.position} go={go} />}
+        {view === 'studio' && <StudioPage studio={studio} go={go} />}
         {view === 'mixage' && <Mixer studio={studio} />}
         {view === 'assistant' && <Assistant studio={studio} />}
       </main>
@@ -107,23 +107,7 @@ export function App() {
       )}
 
       {studio.project && (
-        <footer className="transport">
-          <button className="round" aria-label="Arrêter" disabled={studio.recordState === 'saving'} onClick={() => void studio.stop()}><Icon name="stop" /></button>
-          <button className="round play" aria-label={now.playing ? 'Pause' : 'Lire'} disabled={studio.recordState !== 'idle'} onClick={() => void studio.playPause()}>
-            <Icon name={now.playing && !recording ? 'pause' : 'play'} />
-          </button>
-          <button className={`round rec ${recording ? 'live' : ''}`} aria-label={recording ? 'Terminer la prise' : 'Enregistrer'}
-            disabled={studio.recordState === 'starting' || studio.recordState === 'saving' || !!studio.busy}
-            onClick={() => { if (recording) void studio.stop(); else void studio.record(); }}>
-            <span />
-          </button>
-          <button className={`round ${studio.click ? 'on' : ''}`} aria-label="Métronome" aria-pressed={studio.click} title="Métronome" onClick={studio.toggleClick}><Icon name="metro" /></button>
-          <div className="time">
-            <strong>{clock(now.position)}</strong>
-            <div className={`vu ${now.level >= 0.99 ? 'clip-warn' : ''}`} title="Niveau de sortie (rouge : saturation)"><b style={{ width: `${Math.sqrt(now.level) * 100}%` }} /></div>
-            <small>{recording && now.count > 0 ? `Décompte : ${now.count}` : recording ? 'Enregistrement…' : studio.recordState === 'starting' ? 'Micro…' : `${studio.project.bpm} BPM`}</small>
-          </div>
-        </footer>
+        <Transport studio={studio} />
       )}
     </div>
   );

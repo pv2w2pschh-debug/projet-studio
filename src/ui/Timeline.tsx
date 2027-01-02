@@ -3,34 +3,14 @@ import { engine } from '../audio/engine';
 import { clipEnd, cutRange, duplicate, findClip, MIN_CLIP, moveClips, removeClips, replaceClip, split, trimEdge } from '../edit/clips';
 import type { Studio } from '../state/useStudio';
 import { projectEnd, type Clip, type Track } from '../types';
+import { subscribeClock, useClock } from './clock';
 import { Confirm, Icon, Slider } from './common';
+import { Waveform } from './Waveform';
 
-function Waveform({ clip, width, color }: { clip: Clip; width: number; color: string }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const buffer = engine.buffers.get(clip.assetId);
-  useEffect(() => {
-    const el = canvas.current;
-    if (!el || !buffer) return;
-    const w = Math.max(1, Math.min(4000, Math.round(width)));
-    el.width = w;
-    el.height = 64;
-    const g = el.getContext('2d')!;
-    g.fillStyle = color;
-    const data = buffer.getChannelData(0);
-    const first = Math.floor(clip.trim * buffer.sampleRate);
-    const per = (clip.duration * buffer.sampleRate) / w;
-    // barres de 3 px espacées de 2 px
-    for (let x = 0; x < w; x += 5) {
-      let peak = 0;
-      const span = per * 5;
-      const step = Math.max(1, Math.floor(span / 250));
-      for (let i = first + Math.floor(x * per); i < first + x * per + span && i < data.length; i += step)
-        peak = Math.max(peak, Math.abs(data[i]));
-      const h = Math.max(3, Math.min(60, peak * 60));
-      g.fillRect(x, 32 - h / 2, 3, h);
-    }
-  }, [buffer, clip.trim, clip.duration, width, color]);
-  return <canvas ref={canvas} />;
+/** Curseur de lecture : seul élément de la timeline redessiné à chaque image. */
+function Playhead({ zoom }: { zoom: number }) {
+  const position = useClock((c) => c.position);
+  return <div className="playhead" style={{ ['--x' as string]: `${position * zoom}px` }} />;
 }
 
 /** paliers des boutons : avant puis arrière revient exactement au même zoom */
@@ -42,7 +22,7 @@ type Gesture =
   | { kind: 'trim'; pointer: number; edge: 'start' | 'end'; clip: Clip; x: number; next: Clip }
   | { kind: 'range'; pointer: number; edge: 'a' | 'b'; x: number; from: number };
 
-export function Timeline({ studio, position }: { studio: Studio; position: number }) {
+export function Timeline({ studio }: { studio: Studio }) {
   const project = studio.project!;
   const [zoom, setZoom] = useState(40); // pixels par seconde
   const [snap, setSnap] = useState(false);
@@ -70,19 +50,25 @@ export function Timeline({ studio, position }: { studio: Studio; position: numbe
   const shown = gesture?.kind === 'move' ? moveClips(project, gesture.ids, gesture.dt)
     : gesture?.kind === 'trim' ? replaceClip(project, gesture.next) : project;
 
-  const length = Math.max(30, projectEnd(shown) + 10, position + 5);
+  // à la seconde près : la largeur ne change pas à chaque image
+  const second = useClock((c) => Math.ceil(c.position));
+  const length = Math.max(30, projectEnd(shown) + 10, second + 5);
   const width = length * zoom;
   const barSeconds = beat * 4;
   const every = Math.max(1, Math.ceil(46 / (barSeconds * zoom)));
 
   useEffect(() => {
-    const el = scroller.current;
-    if (!el || engine.state !== 'playing') return;
-    const headWidth = el.querySelector<HTMLElement>('.head')?.offsetWidth ?? 0;
-    const x = position * zoom;
-    if (x > el.scrollLeft + el.clientWidth - headWidth - 40) el.scrollLeft = x - 40;
-    if (x < el.scrollLeft) el.scrollLeft = x;
-  }, [position, zoom]);
+    const follow = () => {
+      const el = scroller.current;
+      if (!el || engine.state !== 'playing') return;
+      const headWidth = el.querySelector<HTMLElement>('.head')?.offsetWidth ?? 0;
+      const x = engine.position() * zoom;
+      if (x > el.scrollLeft + el.clientWidth - headWidth - 40) el.scrollLeft = x - 40;
+      if (x < el.scrollLeft) el.scrollLeft = x;
+    };
+    follow();
+    return subscribeClock(follow);
+  }, [zoom]);
 
   useEffect(() => {
     if (!tools) return;
@@ -96,18 +82,23 @@ export function Timeline({ studio, position }: { studio: Studio; position: numbe
     const value = Math.round(Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, next)));
     const el = scroller.current;
     if (el) {
+      const position = engine.position();
       const offset = position * zoom - el.scrollLeft;
       requestAnimationFrame(() => { el.scrollLeft = Math.max(0, position * value - offset); });
     }
     setZoom(value);
   };
 
-  const at = place(position);
-  const under = (c: Clip) => at - c.start >= MIN_CLIP && clipEnd(c) - at >= MIN_CLIP;
-  const splittable = ids.filter((id) => under(findClip(project, id)!.clip));
+  /** clips sélectionnés que le curseur, à cette position, peut couper */
+  const under = (time: number) => {
+    const at = place(time);
+    return ids.filter((id) => { const c = findClip(project, id)!.clip; return at - c.start >= MIN_CLIP && clipEnd(c) - at >= MIN_CLIP; });
+  };
+  const splittable = useClock((c) => under(c.position).join(' '));
 
   const doSplit = () => {
-    const result = split(project, splittable, at);
+    const at = engine.position();
+    const result = split(project, under(at), place(at));
     studio.edit(() => result.project);
     setRange(null);
     if (result.created.length) setPicked(result.created);
@@ -130,6 +121,7 @@ export function Timeline({ studio, position }: { studio: Studio; position: numbe
   const startRange = () => {
     if (!single) return;
     const c = single.clip;
+    const position = engine.position();
     const inside = position > c.start && position < clipEnd(c);
     const a = inside ? position : c.start + c.duration / 3;
     setRange({ id: c.id, a, b: Math.min(clipEnd(c), a + Math.max(MIN_CLIP, Math.min(c.duration / 3, 90 / zoom))) });
@@ -147,7 +139,7 @@ export function Timeline({ studio, position }: { studio: Studio; position: numbe
       const mod = e.ctrlKey || e.metaKey;
       if ((e.key === 'Delete' || e.key === 'Backspace') && ids.length) { e.preventDefault(); if (zone) doCut(); else doDelete(); }
       else if (mod && e.key.toLowerCase() === 'd' && ids.length) { e.preventDefault(); doDuplicate(); }
-      else if (!mod && e.key.toLowerCase() === 's' && splittable.length) doSplit();
+      else if (!mod && e.key.toLowerCase() === 's' && splittable) doSplit();
       else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && ids.length) { e.preventDefault(); doNudge((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1 : 0.01)); }
       else if (e.key === 'Escape') { setRange(null); setPicked([]); }
     };
@@ -292,7 +284,7 @@ export function Timeline({ studio, position }: { studio: Studio; position: numbe
         </div>
       ) : (
         <div className="clipbar" role="toolbar" aria-label="Montage">
-          <button disabled={locked || !splittable.length} onClick={doSplit}><Icon name="cut" />Couper</button>
+          <button disabled={locked || !splittable} onClick={doSplit}><Icon name="cut" />Couper</button>
           <button disabled={locked || !single} onClick={startRange}><Icon name="range" />Zone</button>
           <button disabled={locked || !ids.length} onClick={doDuplicate}><Icon name="copy" />Dupliquer</button>
           <button aria-label="Vers la piste du dessus" disabled={locked || !ids.length || Math.min(...lanes) <= 0} onClick={() => doLane(-1)}><Icon name="up" />Piste</button>
@@ -366,7 +358,7 @@ export function Timeline({ studio, position }: { studio: Studio; position: numbe
               </div>
             </div>
           ))}
-          <div className="playhead" style={{ ['--x' as string]: `${position * zoom}px` }} />
+          <Playhead zoom={zoom} />
         </div>
       </div>
       <div className="under">

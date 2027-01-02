@@ -4,7 +4,7 @@ import { TempoSheet } from './TempoSheet';
 import { FileButton, Icon } from './common';
 import { Timeline } from './Timeline';
 
-export function StudioPage({ studio, position, go }: { studio: Studio; position: number; go: (page: string) => void }) {
+export function StudioPage({ studio, go }: { studio: Studio; go: (page: string) => void }) {
   const p = studio.project!;
   const [tempo, setTempo] = useState(false);
   return (
@@ -31,7 +31,7 @@ export function StudioPage({ studio, position, go }: { studio: Studio; position:
         <button className="square" aria-label="Exporter" title="Exporter le mixage" onClick={() => void studio.exportMix()} disabled={studio.recordState !== 'idle' || !!studio.busy || !p.tracks.some((t) => t.clips.length)}><Icon name="download" /></button>
       </div>
       {tempo && <TempoSheet studio={studio} onClose={() => setTempo(false)} />}
-      <Timeline studio={studio} position={position} />
+      <Timeline studio={studio} />
     </div>
   );
 }
